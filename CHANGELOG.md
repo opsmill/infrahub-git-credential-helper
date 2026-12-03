@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-03
+
+### Fixed
+
+- Release workflow: build the Intel macOS wheel on `macos-latest`, because GitHub retired the `macos-13` runner. The v0.3.0 wheels never reached PyPI, so v0.3.1 is the first release on PyPI.
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
