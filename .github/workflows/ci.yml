@@ -64,7 +64,6 @@ jobs:
 
   wheel:
     name: Wheel (${{ matrix.target }})
-    # Same targets as release.yml, so a broken runner fails a PR, not a release.
     strategy:
       fail-fast: false
       matrix:
@@ -90,7 +89,6 @@ jobs:
 
   binaries:
     name: Binaries
-    # Same build as the release, so a link error fails a PR, not a release.
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6

@@ -94,7 +94,6 @@ jobs:
 
   publish-binaries:
     needs: test
-    # The macOS targets link Apple frameworks, which need the macOS SDK.
     runs-on: macos-latest
     permissions:
       contents: write
