@@ -14,7 +14,7 @@ fmt:
 
 lint:
 	cargo fmt --check
-	cargo clippy -- -D warnings
+	cargo clippy --all-targets -- -D warnings
 
 test:
 	cargo test -- --test-threads=1

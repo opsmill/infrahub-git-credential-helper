@@ -12,7 +12,7 @@ All common workflows are wrapped in the `Makefile`:
 
 - `make build` / `make release` — debug / release builds
 - `make test` — tests (must run with `--test-threads=1`, see `dev/ARCHITECTURE.md`)
-- `make lint` — `cargo fmt --check` + `cargo clippy -- -D warnings`
+- `make lint` — `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings`
 - `make fmt` — format
 - `make update-schema` — pull the latest GraphQL schema from upstream Infrahub
 - `make docker` — local Docker build
