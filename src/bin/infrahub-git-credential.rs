@@ -8,7 +8,12 @@ use infrahub_credential_helper::{InfrahubConfig, fetch_credential};
 #[derive(Parser)]
 #[command(name = "infrahub-git-credential")]
 struct Cli {
-    #[arg(long, env = "INFRAHUB_CONFIG", default_value = "infrahub.toml")]
+    #[arg(
+        long,
+        global = true,
+        env = "INFRAHUB_CONFIG",
+        default_value = "infrahub.toml"
+    )]
     config_file: String,
 
     #[command(subcommand)]
@@ -172,5 +177,21 @@ mod tests {
     fn parse_empty_input() {
         let err = parse_helper_get_input("").unwrap_err();
         assert_eq!(err, "Input format not supported.");
+    }
+
+    #[test]
+    fn config_file_before_subcommand() {
+        let cli =
+            Cli::try_parse_from(["infrahub-git-credential", "--config-file", "x.toml", "get"])
+                .unwrap();
+        assert_eq!(cli.config_file, "x.toml");
+    }
+
+    #[test]
+    fn config_file_after_subcommand() {
+        let cli =
+            Cli::try_parse_from(["infrahub-git-credential", "get", "--config-file", "x.toml"])
+                .unwrap();
+        assert_eq!(cli.config_file, "x.toml");
     }
 }
