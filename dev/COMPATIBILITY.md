@@ -24,3 +24,51 @@ Do not unify these channels.
 ## Env var names
 
 Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fields). The SDK-compatible `INFRAHUB_ADDRESS` fallback exists for parity even though the Python credential helper itself uses `INFRAHUB_INTERNAL_ADDRESS`.
+
+## TLS settings
+
+The Python helper builds its TLS context from Infrahub's settings (`backend/infrahub/git_credential/client.py` and `backend/infrahub/tls/context_builder.py` in `opsmill/infrahub`). The helper uses the same order. The first rule that applies wins:
+
+1. `http.tls_insecure` is true: no verification.
+2. `http.tls_ca_bundle`.
+3. `tls.ca_bundle`.
+4. `INFRAHUB_TLS_INSECURE`, then `INFRAHUB_TLS_CA_FILE`.
+5. The system trust store.
+
+Rules that match Infrahub:
+
+- A CA value is a file path or the PEM text itself. A value that contains `-----BEGIN ` is PEM text. PEM text on one line with a literal `\n` is accepted.
+- A blank CA value counts as unset.
+- A CA bundle replaces the system trust store. The helper loads every certificate in the bundle.
+- Booleans accept the pydantic values: `1`, `0`, `true`, `false`, `t`, `f`, `yes`, `no`, `y`, `n`, `on`, `off`, in any case. Other values are an error.
+
+Intentional differences:
+
+- **Env wins over TOML.** In Infrahub, a key in `infrahub.toml` wins over its env var, because the file values go to the settings constructor. The helper reads env first for every setting, as it already does for the address.
+- **SDK variables are a fallback.** Infrahub ignores `INFRAHUB_TLS_INSECURE` and `INFRAHUB_TLS_CA_FILE` for its own clients. The helper keeps them as rule 4, because earlier releases documented them. Keep them until a major release.
+
+## System trust store
+
+Without a CA setting, the helper uses `ureq`'s `RootCerts::PlatformVerifier` (`rustls-platform-verifier`). Python's `ssl.create_default_context()` also uses the system store.
+
+- **Linux.** `rustls-native-certs` finds the store at the usual OpenSSL locations. If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, the helper loads certificates only from those locations.
+- **macOS.** The helper uses the Keychain. `SSL_CERT_FILE` has no effect.
+- **Empty store.** TLS requests fail with `No CA certificates were loaded from the system`. Plain `http://` addresses still work. The helper does not fall back to the Mozilla roots in the binary:
+  - The Python helper also fails with an empty store.
+  - A silent fallback would trust CAs that the operator did not install.
+
+The scratch Docker image has no trust store. It only carries the binaries for `COPY --from`. The image that receives the binaries must have a trust store (the `ca-certificates` package), or a CA setting, or `SSL_CERT_FILE`.
+
+## Proxy with an `http://` address
+
+For every target, `ureq` 3 sends `CONNECT host:port` to an HTTP proxy. It cannot send a forwarded request with the full URL (`POST http://host:port/graphql/main`), which is what httpx sends for an `http://` target. The request line comes from `ureq-proto` (`AmendedRequest::prelude`), which writes only the authority form (for `CONNECT`) or the origin form.
+
+Some proxies refuse `CONNECT` to ports other than 443, for example Squid with its default `SSL_ports` rule. If the address is `http://` and the proxy refuses the request, do one of these:
+
+- Let the proxy accept `CONNECT` to the Infrahub port.
+- Do not set `INFRAHUB_PROXY` when Infrahub is reachable without the proxy.
+- Use an `https://` address.
+
+## Default branch
+
+The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `main`). It encodes the branch name like the SDK, which uses Python's `quote(branch, safe="")`. An empty value sends the query to `/graphql`, as the SDK does. The helper does not support `INFRAHUB_DEFAULT_BRANCH_FROM_GIT`.

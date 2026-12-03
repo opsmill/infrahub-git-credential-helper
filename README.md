@@ -31,8 +31,24 @@ Configuration is resolved in the following order:
 | Password | `INFRAHUB_PASSWORD` | - | None |
 | Timeout (seconds) | `INFRAHUB_TIMEOUT` | - | `30` |
 | Proxy | `INFRAHUB_PROXY` | - | None |
-| Skip TLS verification | `INFRAHUB_TLS_INSECURE` | - | `false` |
-| Custom CA certificate | `INFRAHUB_TLS_CA_FILE` | - | None |
+| Default branch | `INFRAHUB_DEFAULT_BRANCH` | - | `main` |
+| Skip TLS verification | `INFRAHUB_HTTP_TLS_INSECURE` | `[http].tls_insecure` | `false` |
+| CA bundle (file path or PEM text) | `INFRAHUB_HTTP_TLS_CA_BUNDLE` | `[http].tls_ca_bundle` | None |
+| Global CA bundle (file path or PEM text) | `INFRAHUB_TLS_CA_BUNDLE` | `[tls].ca_bundle` | None |
+| Skip TLS verification (SDK, fallback) | `INFRAHUB_TLS_INSECURE` | - | `false` |
+| Custom CA certificate (SDK, fallback) | `INFRAHUB_TLS_CA_FILE` | - | None |
+
+TLS verification uses the first rule that applies:
+
+1. If `http.tls_insecure` is true, the helper does not verify certificates.
+2. `http.tls_ca_bundle`.
+3. `tls.ca_bundle`.
+4. The SDK variables `INFRAHUB_TLS_INSECURE` and `INFRAHUB_TLS_CA_FILE`. Infrahub does not use them. The helper keeps them for existing setups.
+5. The system trust store. On Linux, `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the default locations. If the store is empty, TLS requests fail.
+
+These are the settings that Infrahub uses for its own HTTP clients. A CA bundle replaces the system trust store. A value that contains `-----BEGIN ` is PEM text, else it is a file path. Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`, in any case.
+
+With an `http://` Infrahub address and `INFRAHUB_PROXY`, the helper sends `CONNECT` to the proxy. Some proxies refuse `CONNECT` to ports other than 443, for example Squid with its default configuration. See `dev/COMPATIBILITY.md`.
 
 Authentication supports two methods:
 - **Token auth**: set `INFRAHUB_API_TOKEN` — sent as `X-INFRAHUB-KEY` header

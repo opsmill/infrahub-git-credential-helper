@@ -33,8 +33,8 @@ When the upstream schema changes, `cargo check` catches breakage at build time. 
 
 `InfrahubConfig::load()` resolves in this order:
 
-1. Env vars (`INFRAHUB_INTERNAL_ADDRESS`, `INFRAHUB_API_TOKEN`, `INFRAHUB_USERNAME` / `INFRAHUB_PASSWORD`, `INFRAHUB_PROXY`, `INFRAHUB_TLS_*`, `INFRAHUB_TIMEOUT`)
-2. `[main].internal_address` from a TOML file (path from `--config-file`, then `INFRAHUB_CONFIG`, default `infrahub.toml`)
+1. Env vars (`INFRAHUB_INTERNAL_ADDRESS`, `INFRAHUB_API_TOKEN`, `INFRAHUB_USERNAME` / `INFRAHUB_PASSWORD`, `INFRAHUB_PROXY`, `INFRAHUB_HTTP_TLS_*`, `INFRAHUB_TLS_*`, `INFRAHUB_TIMEOUT`, `INFRAHUB_DEFAULT_BRANCH`)
+2. `[main].internal_address`, `[http]` and `[tls]` from a TOML file (path from `--config-file`, then `INFRAHUB_CONFIG`, default `infrahub.toml`)
 3. `INFRAHUB_ADDRESS` (SDK-compatible fallback)
 
 ## Authentication

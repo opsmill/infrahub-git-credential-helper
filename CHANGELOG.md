@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- TLS settings that Infrahub uses for its own HTTP clients, in the same order: `INFRAHUB_HTTP_TLS_INSECURE` / `[http].tls_insecure`, `INFRAHUB_HTTP_TLS_CA_BUNDLE` / `[http].tls_ca_bundle`, then `INFRAHUB_TLS_CA_BUNDLE` / `[tls].ca_bundle`. A CA value is a file path or the PEM text itself.
+- `INFRAHUB_DEFAULT_BRANCH` selects the branch for the GraphQL query (default `main`).
+
+### Changed
+
+- Without a CA setting, the helper trusts the system trust store (with `SSL_CERT_FILE` and `SSL_CERT_DIR` on Linux), not the Mozilla roots in the binary. If the system store is empty, TLS requests fail.
+- `INFRAHUB_TLS_INSECURE` and `INFRAHUB_TLS_CA_FILE` apply only when no Infrahub TLS setting is set.
+- The helper reads the TOML file also when `INFRAHUB_INTERNAL_ADDRESS` is set. A file that is not valid TOML is then an error.
+
+### Fixed
+
+- A CA file with more than one certificate: the helper trusts all of them, not only the first one.
+- `infrahub-git-credential get --config-file <path>` works. The option was accepted only before the subcommand.
+
 ## [0.3.1] - 2026-12-03
 
 ### Fixed
