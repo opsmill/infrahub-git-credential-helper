@@ -64,7 +64,6 @@ jobs:
 
   wheel:
     name: Wheel (${{ matrix.target }})
-    # Same targets as release.yml, so a broken runner fails a PR, not a release.
     strategy:
       fail-fast: false
       matrix:
@@ -87,6 +86,21 @@ jobs:
           args: --release --out dist
           manylinux: auto
           sccache: "true"
+
+  binaries:
+    name: Binaries
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: build --snapshot --clean
 
   docker:
     name: Docker
