@@ -94,7 +94,8 @@ jobs:
 
   publish-binaries:
     needs: test
-    runs-on: ubuntu-latest
+    # The macOS targets link Apple frameworks, which need the macOS SDK.
+    runs-on: macos-latest
     permissions:
       contents: write
     steps:

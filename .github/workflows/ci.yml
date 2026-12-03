@@ -88,6 +88,22 @@ jobs:
           manylinux: auto
           sccache: "true"
 
+  binaries:
+    name: Binaries
+    # Same build as the release, so a link error fails a PR, not a release.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: mlugg/setup-zig@v2
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: build --snapshot --clean
+
   docker:
     name: Docker
     uses: ./.github/workflows/ci-docker-image.yml
