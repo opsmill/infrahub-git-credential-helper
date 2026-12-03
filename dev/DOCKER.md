@@ -13,13 +13,13 @@ Two-stage musl build:
 
 `.github/workflows/ci-docker-image.yml` is a reusable workflow that builds each platform on a native runner:
 
-- `linux/amd64` → `ubuntu-latest`
+- `linux/amd64` → `ubuntu-24.04`
 - `linux/arm64` → `ubuntu-24.04-arm`
 
-Each job pushes an image digest; a final `merge` job combines them into a multi-arch manifest via `docker buildx imagetools create`. No QEMU.
+When `publish` is true (the release workflow), each job pushes an image digest, and a final `merge` job combines them into a multi-arch manifest via `docker buildx imagetools create`. No QEMU.
 
 ## GoReleaser binary distribution
 
-`.goreleaser.yml` uses `cargo-zigbuild` to cross-compile four targets (linux amd64/arm64, darwin amd64/arm64) from a single Linux runner during releases. Zig is used purely as a cross-linker for C deps (e.g. `ring`); the Rust compiler is still `rustc`.
+`.goreleaser.yml` uses `cargo-zigbuild` to cross-compile four targets (linux amd64/arm64, darwin amd64/arm64). The `publish-binaries` job of `release.yml` runs it on one `macos-latest` runner. Zig is used purely as a cross-linker for C deps (e.g. `ring`); the Rust compiler is still `rustc`.
 
-The same config is used in `snapshot` mode on every push to `main` to produce downloadable artifacts for HEAD.
+The `binaries` job of `ci.yml` runs the same config with `goreleaser build --snapshot --clean` on every PR and every push to `main`. It does not upload the binaries.

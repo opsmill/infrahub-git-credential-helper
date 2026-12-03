@@ -10,8 +10,8 @@ Two things worth knowing that aren't obvious from `pyproject.toml`:
 
 - Both binaries ship in **one** wheel — maturin supports multiple `[[bin]]`
   targets since v0.12.20 ([PR #948](https://github.com/PyO3/maturin/pull/948)).
-- The version comes from `Cargo.toml` (`dynamic = ["version"]`), so the existing
-  `Cargo.toml`-vs-tag release check is unchanged.
+- The version comes from `Cargo.toml` (`dynamic = ["version"]`), so the
+  `Cargo.toml`-vs-tag check of the release workflow also covers the wheel.
 
 ## CI / release flow
 
@@ -19,43 +19,35 @@ Two things worth knowing that aren't obvious from `pyproject.toml`:
   regression fails fast.
 - **`release.yml`** — on `release: published`, builds wheels (Linux + macOS,
   `amd64` + `arm64`) and an sdist, then publishes to PyPI. Runs alongside the
-  existing Docker and GoReleaser jobs, which are unchanged.
+  Docker and GoReleaser jobs.
 
-### One-time PyPI setup (trusted publishing)
+### PyPI trusted publishing
 
-`publish-pypi` uses OIDC trusted publishing (no API token). Before the first
-release that publishes a wheel, add a **trusted publisher** on PyPI: claim the
-`infrahub-git-credential-helper` project, then under *Publishing* add a GitHub
-Actions publisher with owner `opsmill`, repo `infrahub-git-credential-helper`,
-workflow `release.yml`.
+`publish-pypi` uses OIDC trusted publishing (no API token). The PyPI project
+`infrahub-git-credential-helper` has a GitHub Actions trusted publisher with
+owner `opsmill`, repo `infrahub-git-credential-helper`, workflow `release.yml`.
 
-Until then `publish-pypi` fails (the rest of the release still succeeds). To use
-an API token instead, drop the `id-token` permission and pass
+If the repo or the workflow file gets a new name, update the publisher on PyPI
+(under *Publishing*). Else `publish-pypi` fails, and the other release jobs
+still succeed. To use an API token instead, drop the `id-token` permission and pass
 `password: ${{ secrets.PYPI_API_TOKEN }}` to the publish action.
 
 ## How Infrahub consumes this (Option A — chosen)
 
 Infrahub ships its Python helpers as console entry points; `uv sync` installs
-them into `/.venv/bin` and the Docker stage points git at them. To adopt the
-Rust binaries **without removing the Python implementation**:
+them into `/.venv/bin` and the Docker stage points git at them
+(`credential.helper "/usr/bin/env infrahub-git-credential"`).
+[opsmill/infrahub#11875](https://github.com/opsmill/infrahub/pull/11875) (draft)
+replaces them with the Rust binaries:
 
 1. **Add the dependency** `infrahub-git-credential-helper` to Infrahub's
    `[project.dependencies]`. `uv sync` then installs the wheel into the same
    `/.venv/bin` — no Dockerfile change needed.
 
-2. **Resolve the name collision.** The wheel and the Python entry points both
-   want `/.venv/bin/infrahub-git-credential` (last install wins). Keep Python as
-   a revertible fallback by renaming only its console scripts — the code is
-   untouched:
-
-   ```toml
-   [project.scripts]
-   infrahub-git-credential-py = "infrahub.git_credential.helper:app"
-   infrahub-git-askpass-py    = "infrahub.git_credential.askpass:app"
-   ```
-
-   The canonical names now resolve to the Rust binaries, git config keeps
-   working, and reverting is a one-line rename.
+2. **Remove the Python helper**: `backend/infrahub/git_credential/`, its tests,
+   and its `infrahub-git-credential` and `infrahub-git-askpass` console scripts.
+   The names then resolve only to the Rust binaries, so the git config keeps
+   working.
 
 ## Option B — vendor the Rust crate into the Infrahub monorepo (not chosen)
 

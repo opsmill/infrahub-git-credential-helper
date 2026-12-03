@@ -25,9 +25,9 @@ struct GetRepoCredential;
 
 The macro reads both files during compilation and generates a `get_repo_credential` module with typed `Variables` and `ResponseData`. **The schema is only needed at build time** — binaries do not ship it.
 
-The query uses an inline fragment (`... on CorePasswordCredential`) to fetch the repo location and credentials in a single round trip. The fragment becomes a Rust enum (`CredentialOn`) that the compiler forces us to match exhaustively.
+The query uses an inline fragment (`... on CorePasswordCredential`) to fetch the repository by its location and its credential in one request. The fragment becomes a Rust enum (`CredentialOn`) that the compiler forces us to match exhaustively.
 
-When the upstream schema changes, `cargo check` catches breakage at build time. CI has a `schema` job that fetches the latest upstream schema and rebuilds to detect upstream-only drift.
+When the upstream schema changes, `cargo check` catches breakage at build time. CI has a `schema` job that fetches the schema from the `stable` branch of Infrahub and runs `cargo check`, to detect upstream-only drift.
 
 ## Config resolution
 
@@ -45,7 +45,7 @@ When the upstream schema changes, `cargo check` catches breakage at build time. 
 - `Authorization: Bearer <access_token>` after `POST /api/auth/login` with `username` / `password`
 - `None` (unauthenticated) otherwise
 
-Token auth takes priority when both are configured. Every request also sends `X-Infrahub-Tracker: infrahub-git-credential-helper` for server-side log filtering.
+Token auth takes priority when both are configured. The GraphQL request also sends `X-Infrahub-Tracker: infrahub-git-credential-helper` for server-side log filtering. The login request does not send it.
 
 ## Tests and env vars
 
