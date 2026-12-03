@@ -29,4 +29,4 @@ Run a single test: `cargo test --lib <test_name> -- --test-threads=1`.
 
 ## Commands (slash)
 
-- `/release <version>` (defined in `dev/commands/release.md`, symlinked from `.claude/commands/`) — bumps version, commits, tags, pushes, creates GitHub release. Requires `CHANGELOG.md` updated first.
+- `/release <version>` (defined in `.agents/commands/release.md`, symlinked from `.claude/commands/`) — bumps version, commits, tags, pushes, creates GitHub release. Requires `CHANGELOG.md` updated first.
