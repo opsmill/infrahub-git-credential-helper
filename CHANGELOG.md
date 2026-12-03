@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3] - 2026-12-03
+
+### Fixed
+
+- Release workflow: build the binary archives on `macos-latest`. The v0.3.2 release has no binary archives, because the macOS binaries failed to link on Linux.
+
 ## [0.3.2] - 2026-12-03
 
 ### Added
