@@ -629,88 +629,71 @@ mod tests {
         clear_env();
     }
 
+    const INSECURE_VARS: [&str; 2] = ["INFRAHUB_HTTP_TLS_INSECURE", "INFRAHUB_TLS_INSECURE"];
+
     #[test]
     fn tls_insecure_accepts_pydantic_booleans() {
-        clear_env();
-        for (value, expected) in [
-            ("true", true),
-            ("TRUE", true),
-            ("1", true),
-            ("yes", true),
-            ("On", true),
-            ("t", true),
-            ("Y", true),
-            ("false", false),
-            ("0", false),
-            ("no", false),
-            ("OFF", false),
-            ("f", false),
-            ("n", false),
-        ] {
-            unsafe { set_env("INFRAHUB_HTTP_TLS_INSECURE", value) };
-            let config = load_with_toml("pydantic-bool", "").unwrap();
-            assert_eq!(config.tls_insecure, expected, "value {value:?}");
+        for name in INSECURE_VARS {
+            clear_env();
+            for (value, expected) in [
+                ("true", true),
+                ("TRUE", true),
+                ("1", true),
+                ("yes", true),
+                ("On", true),
+                ("t", true),
+                ("Y", true),
+                ("false", false),
+                ("0", false),
+                ("no", false),
+                ("OFF", false),
+                ("f", false),
+                ("n", false),
+            ] {
+                unsafe { set_env(name, value) };
+                let config = load_with_toml("pydantic-bool", "").unwrap();
+                assert_eq!(config.tls_insecure, expected, "{name}={value:?}");
+            }
         }
         clear_env();
     }
 
     #[test]
     fn tls_insecure_rejects_invalid_boolean() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_HTTP_TLS_INSECURE", "maybe") };
-        let err = load_with_toml("invalid-bool", "").err().unwrap();
-        assert!(err.contains("INFRAHUB_HTTP_TLS_INSECURE"), "{err}");
-        clear_env();
-    }
-
-    #[test]
-    fn tls_blank_ca_bundle_counts_as_unset() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_TLS_CA_BUNDLE", "  ") };
-        let config = load_with_toml("blank-ca", "[tls]\nca_bundle = \"/ca/toml.pem\"\n").unwrap();
-        assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/toml.pem"));
-
-        let config = load_with_toml("blank-ca-only", "").unwrap();
-        assert_eq!(config.tls_ca_file, None);
-        clear_env();
-    }
-
-    #[test]
-    fn tls_blank_sdk_variables_count_as_unset() {
-        for value in ["", "  "] {
+        for name in INSECURE_VARS {
             clear_env();
-            unsafe {
-                set_env("INFRAHUB_TLS_CA_FILE", value);
-                set_env("INFRAHUB_TLS_INSECURE", value);
-            }
-            let config = load_with_toml("blank-sdk", "").unwrap();
-            assert!(!config.tls_insecure, "value {value:?}");
-            assert_eq!(config.tls_ca_file, None, "value {value:?}");
-            let agent = build_agent(&config).unwrap();
-            assert!(matches!(
-                agent.config().tls_config().root_certs(),
-                ureq::tls::RootCerts::PlatformVerifier
-            ));
+            unsafe { set_env(name, "maybe") };
+            let err = load_with_toml("invalid-bool", "").err().unwrap();
+            assert!(err.contains(&format!("for {name}")), "{err}");
         }
         clear_env();
     }
 
     #[test]
-    fn tls_sdk_insecure_accepts_pydantic_booleans() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_TLS_INSECURE", "on") };
-        assert!(load_with_toml("sdk-bool-on", "").unwrap().tls_insecure);
-        unsafe { set_env("INFRAHUB_TLS_INSECURE", "off") };
-        assert!(!load_with_toml("sdk-bool-off", "").unwrap().tls_insecure);
-        clear_env();
-    }
+    fn tls_blank_values_count_as_unset() {
+        for blank in ["", "  "] {
+            clear_env();
+            unsafe { set_env("INFRAHUB_TLS_CA_BUNDLE", blank) };
+            let config =
+                load_with_toml("blank-ca", "[tls]\nca_bundle = \"/ca/toml.pem\"\n").unwrap();
+            assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/toml.pem"));
 
-    #[test]
-    fn tls_sdk_insecure_rejects_invalid_boolean() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_TLS_INSECURE", "maybe") };
-        let err = load_with_toml("sdk-invalid-bool", "").err().unwrap();
-        assert!(err.contains("INFRAHUB_TLS_INSECURE"), "{err}");
+            // With every TLS variable blank, the system store applies.
+            unsafe {
+                set_env("INFRAHUB_TLS_CA_FILE", blank);
+                set_env("INFRAHUB_TLS_INSECURE", blank);
+            }
+            let config = load_with_toml("blank-all", "").unwrap();
+            assert!(!config.tls_insecure, "{blank:?}");
+            assert!(matches!(
+                build_agent(&config)
+                    .unwrap()
+                    .config()
+                    .tls_config()
+                    .root_certs(),
+                ureq::tls::RootCerts::PlatformVerifier
+            ));
+        }
         clear_env();
     }
 
@@ -834,17 +817,13 @@ mod tests {
         (address, handle)
     }
 
-    fn set_vars(vars: &[(&str, &str)]) {
-        for (name, value) in vars {
-            unsafe { set_env(name, value) };
-        }
-    }
-
-    fn fetch_request_line(vars: &[(&str, &str)]) -> String {
+    fn fetch_request_line(default_branch: Option<&str>) -> String {
         clear_env();
         let (address, server) = serve_once();
         unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", &address) };
-        set_vars(vars);
+        if let Some(branch) = default_branch {
+            unsafe { set_env("INFRAHUB_DEFAULT_BRANCH", branch) };
+        }
         let config = InfrahubConfig::load(Some("/nonexistent/path.toml")).unwrap();
         let credential = fetch_credential(&config, "https://github.com/opsmill/repo.git");
         clear_env();
@@ -854,30 +833,20 @@ mod tests {
 
     #[test]
     fn fetch_queries_main_branch_by_default() {
-        assert_eq!(fetch_request_line(&[]), "POST /graphql/main HTTP/1.1");
+        assert_eq!(fetch_request_line(None), "POST /graphql/main HTTP/1.1");
     }
 
     #[test]
     fn fetch_queries_default_branch_from_env() {
         assert_eq!(
-            fetch_request_line(&[("INFRAHUB_DEFAULT_BRANCH", "release/1.0 rc")]),
+            fetch_request_line(Some("release/1.0 rc")),
             "POST /graphql/release%2F1.0%20rc HTTP/1.1"
         );
     }
 
     #[test]
     fn fetch_queries_server_default_branch_when_branch_is_empty() {
-        assert_eq!(
-            fetch_request_line(&[("INFRAHUB_DEFAULT_BRANCH", "")]),
-            "POST /graphql HTTP/1.1"
-        );
-    }
-
-    #[test]
-    fn fetch_ignores_https_proxy_for_http_address() {
-        // Nothing listens on port 1, so a request through the proxy fails.
-        let vars = [("HTTPS_PROXY", "http://127.0.0.1:1")];
-        assert_eq!(fetch_request_line(&vars), "POST /graphql/main HTTP/1.1");
+        assert_eq!(fetch_request_line(Some("")), "POST /graphql HTTP/1.1");
     }
 
     const HTTP_ADDRESS: &str = "http://infrahub:8000";
@@ -887,86 +856,52 @@ mod tests {
     fn agent_proxy(address: &str, vars: &[(&str, &str)]) -> Option<ureq::Proxy> {
         clear_env();
         unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", address) };
-        set_vars(vars);
+        for (name, value) in vars {
+            unsafe { set_env(name, value) };
+        }
         let config = InfrahubConfig::load(Some("/nonexistent/path.toml")).unwrap();
         let proxy = build_agent(&config).unwrap().config().proxy().cloned();
         clear_env();
         proxy
     }
 
-    fn agent_proxy_port(address: &str, vars: &[(&str, &str)]) -> Option<u16> {
-        agent_proxy(address, vars).map(|p| p.port())
+    /// Check the proxy port of the agent for the `http://` and the `https://` address.
+    fn assert_proxy_ports(vars: &[(&str, &str)], http: Option<u16>, https: Option<u16>) {
+        let port = |address| agent_proxy(address, vars).map(|p| p.port());
+        let ports = (port(HTTP_ADDRESS), port(HTTPS_ADDRESS));
+        assert_eq!(ports, (http, https), "{vars:?}");
     }
 
     #[test]
-    fn proxy_https_proxy_only_for_https_address() {
-        let vars = [("HTTPS_PROXY", "http://proxy:3001")];
-        assert_eq!(agent_proxy_port(HTTP_ADDRESS, &vars), None);
-        assert_eq!(agent_proxy_port(HTTPS_ADDRESS, &vars), Some(3001));
-    }
+    fn proxy_selection_follows_httpx() {
+        assert_proxy_ports(&[("HTTPS_PROXY", "proxy:3001")], None, Some(3001));
+        assert_proxy_ports(&[("HTTP_PROXY", "proxy:3002")], Some(3002), None);
+        assert_proxy_ports(&[("ALL_PROXY", "proxy:3003")], Some(3003), Some(3003));
 
-    #[test]
-    fn proxy_http_proxy_only_for_http_address() {
-        let vars = [("HTTP_PROXY", "http://proxy:3002")];
-        assert_eq!(agent_proxy_port(HTTPS_ADDRESS, &vars), None);
-        assert_eq!(agent_proxy_port(HTTP_ADDRESS, &vars), Some(3002));
-    }
+        let vars = [("ALL_PROXY", "proxy:3003"), ("HTTPS_PROXY", "proxy:3001")];
+        assert_proxy_ports(&vars, Some(3003), Some(3001));
 
-    #[test]
-    fn proxy_all_proxy_for_both_schemes() {
-        let vars = [("ALL_PROXY", "http://proxy:3003")];
-        assert_eq!(agent_proxy_port(HTTP_ADDRESS, &vars), Some(3003));
-        assert_eq!(agent_proxy_port(HTTPS_ADDRESS, &vars), Some(3003));
-    }
-
-    #[test]
-    fn proxy_scheme_variable_wins_over_all_proxy() {
-        let vars = [
-            ("ALL_PROXY", "http://proxy:3003"),
-            ("HTTPS_PROXY", "http://proxy:3001"),
-        ];
-        assert_eq!(agent_proxy_port(HTTPS_ADDRESS, &vars), Some(3001));
-        assert_eq!(agent_proxy_port(HTTP_ADDRESS, &vars), Some(3003));
-    }
-
-    #[test]
-    fn proxy_infrahub_proxy_wins_over_env_variables() {
         let vars = [
             ("INFRAHUB_PROXY", "http://proxy:3004"),
-            ("HTTP_PROXY", "http://proxy:3002"),
-            ("HTTPS_PROXY", "http://proxy:3001"),
-            ("ALL_PROXY", "http://proxy:3003"),
-            ("NO_PROXY", "infrahub"),
+            ("HTTP_PROXY", "proxy:3002"),
+            ("HTTPS_PROXY", "proxy:3001"),
         ];
-        for address in [HTTP_ADDRESS, HTTPS_ADDRESS] {
-            let proxy = agent_proxy(address, &vars).unwrap();
-            assert_eq!(proxy.port(), 3004);
-            // httpx does not apply NO_PROXY to an explicit proxy.
-            assert!(!proxy.is_no_proxy(&address.parse().unwrap()));
-        }
-    }
+        assert_proxy_ports(&vars, Some(3004), Some(3004));
 
-    #[test]
-    fn proxy_blank_infrahub_proxy_counts_as_unset() {
-        let vars = [("INFRAHUB_PROXY", ""), ("HTTP_PROXY", "http://proxy:3002")];
-        assert_eq!(agent_proxy_port(HTTP_ADDRESS, &vars), Some(3002));
-    }
+        let vars = [("INFRAHUB_PROXY", ""), ("HTTP_PROXY", "proxy:3002")];
+        assert_proxy_ports(&vars, Some(3002), None);
 
-    #[test]
-    fn proxy_lowercase_name_wins() {
-        let vars = [
-            ("HTTPS_PROXY", "http://proxy:3001"),
-            ("https_proxy", "http://proxy:3005"),
-        ];
-        assert_eq!(agent_proxy_port(HTTPS_ADDRESS, &vars), Some(3005));
+        let vars = [("HTTPS_PROXY", "proxy:3001"), ("https_proxy", "proxy:3005")];
+        assert_proxy_ports(&vars, None, Some(3005));
 
         // An empty lowercase value turns off the uppercase one, as in `getproxies`.
-        let vars = [("HTTPS_PROXY", "http://proxy:3001"), ("https_proxy", "")];
-        assert_eq!(agent_proxy_port(HTTPS_ADDRESS, &vars), None);
+        let vars = [("HTTPS_PROXY", "proxy:3001"), ("https_proxy", "")];
+        assert_proxy_ports(&vars, None, None);
     }
 
     #[test]
-    fn proxy_no_proxy_applies_to_env_proxy() {
+    fn proxy_no_proxy_applies_only_to_env_proxies() {
+        let address: ureq::http::Uri = HTTP_ADDRESS.parse().unwrap();
         let vars = [
             ("HTTP_PROXY", "http://user:p%40ss@proxy:3002"),
             ("no_proxy", "localhost, infrahub"),
@@ -975,8 +910,19 @@ mod tests {
         assert_eq!(proxy.port(), 3002);
         assert_eq!(proxy.username(), Some("user"));
         assert_eq!(proxy.password(), Some("p@ss"));
-        assert!(proxy.is_no_proxy(&HTTP_ADDRESS.parse().unwrap()));
+        assert!(proxy.is_no_proxy(&address));
         assert!(!proxy.is_no_proxy(&"http://other:8000".parse().unwrap()));
+
+        // httpx does not apply NO_PROXY to an explicit proxy.
+        let vars = [
+            ("INFRAHUB_PROXY", "http://proxy:3004"),
+            ("NO_PROXY", "infrahub"),
+        ];
+        assert!(
+            !agent_proxy(HTTP_ADDRESS, &vars)
+                .unwrap()
+                .is_no_proxy(&address)
+        );
     }
 
     fn mock_response(json: &str) -> graphql_client::Response<get_repo_credential::ResponseData> {
