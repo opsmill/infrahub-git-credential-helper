@@ -48,7 +48,14 @@ TLS verification uses the first rule that applies:
 
 These are the settings that Infrahub uses for its own HTTP clients. A CA bundle replaces the system trust store. A value that contains `-----BEGIN ` is PEM text, else it is a file path. Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`, in any case.
 
-With an `http://` Infrahub address and `INFRAHUB_PROXY`, the helper sends `CONNECT` to the proxy. Some proxies refuse `CONNECT` to ports other than 443, for example Squid with its default configuration. See `dev/COMPATIBILITY.md`.
+`INFRAHUB_PROXY` applies to every request. Without it, the helper selects the proxy by the scheme of the Infrahub address, like httpx:
+
+- For an `https://` address: `HTTPS_PROXY`, else `ALL_PROXY`.
+- For an `http://` address: `HTTP_PROXY`, else `ALL_PROXY`.
+
+The lowercase names also work and win over the uppercase names. `NO_PROXY` applies to these variables, but not to `INFRAHUB_PROXY`.
+
+With an `http://` Infrahub address and a proxy, the helper sends `CONNECT` to the proxy. Some proxies refuse `CONNECT` to ports other than 443, for example Squid with its default configuration. See `dev/COMPATIBILITY.md`.
 
 Authentication supports two methods:
 - **Token auth**: set `INFRAHUB_API_TOKEN` — sent as `X-INFRAHUB-KEY` header

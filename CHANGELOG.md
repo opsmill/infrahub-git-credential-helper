@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.4] - 2026-12-03
+
+### Fixed
+
+- Proxy variables: the helper selects the proxy by the scheme of the Infrahub address, like httpx. `HTTPS_PROXY` no longer applies to an `http://` address, and `HTTP_PROXY` no longer applies to an `https://` address. The lowercase names win over the uppercase names. The helper trims the spaces around `NO_PROXY` entries.
+- An empty or blank `INFRAHUB_TLS_CA_FILE`, `INFRAHUB_TLS_INSECURE` or `INFRAHUB_PROXY` counts as unset. Before, an empty `INFRAHUB_TLS_CA_FILE` stopped every request with `Failed to read CA file`.
+- `INFRAHUB_TLS_INSECURE` accepts the same booleans as `INFRAHUB_HTTP_TLS_INSECURE`. An invalid value is an error. Before, every value other than `true`, `1` and `yes` counted as false.
+
 ## [0.3.3] - 2026-12-03
 
 ### Fixed

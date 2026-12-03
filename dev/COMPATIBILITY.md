@@ -23,7 +23,7 @@ Do not unify these channels.
 
 ## Env var names
 
-Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fields). The SDK-compatible `INFRAHUB_ADDRESS` fallback exists for parity even though the Python credential helper itself uses `INFRAHUB_INTERNAL_ADDRESS`.
+Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fields). The address comes only from `INFRAHUB_INTERNAL_ADDRESS` or `[main].internal_address`, as in the Python helper. The helper does not read the SDK's `INFRAHUB_ADDRESS`.
 
 ## TLS settings
 
@@ -45,6 +45,7 @@ Rules that match Infrahub:
 Intentional differences:
 
 - **Env wins over TOML.** In Infrahub, a key in `infrahub.toml` wins over its env var, because the file values go to the settings constructor. The helper reads env first for every setting, as it already does for the address.
+  - Example: the [`docker-compose.yml`](https://github.com/opsmill/infrahub/blob/develop/docker-compose.yml) of Infrahub always sets `INFRAHUB_HTTP_TLS_INSECURE` (default `false`). In that deployment, `[http] tls_insecure = true` in `infrahub.toml` has no effect on the helper. Set the env var instead.
 - **SDK variables are a fallback.** Infrahub ignores `INFRAHUB_TLS_INSECURE` and `INFRAHUB_TLS_CA_FILE` for its own clients. The helper keeps them as rule 4, because earlier releases documented them. Keep them until a major release.
 
 ## System trust store
@@ -59,6 +60,22 @@ Without a CA setting, the helper uses `ureq`'s `RootCerts::PlatformVerifier` (`r
 
 The scratch Docker image has no trust store. It only carries the binaries for `COPY --from`. The image that receives the binaries must have a trust store (the `ca-certificates` package), or a CA setting, or `SSL_CERT_FILE`.
 
+## Proxy selection
+
+The Python helper uses httpx, which selects the proxy by the scheme of the target. The helper uses the same rule:
+
+1. `INFRAHUB_PROXY`, for every request. `NO_PROXY` does not apply to it, as in httpx.
+2. For an `https://` address: `HTTPS_PROXY`, else `ALL_PROXY`.
+3. For an `http://` address: `HTTP_PROXY`, else `ALL_PROXY`.
+
+Rules that match Python:
+
+- The lowercase name wins over the uppercase name, as in `urllib.request.getproxies`. An empty lowercase value turns off the uppercase one.
+- An empty value counts as unset.
+- `NO_PROXY` (or `no_proxy`) applies to the proxies from rules 2 and 3. The helper trims the spaces around each entry.
+
+Known difference: `ureq` matches `NO_PROXY` entries in its own way. `example.com` matches only `example.com`. In httpx, it also matches `sub.example.com`. To match the subdomains in both, use `.example.com`.
+
 ## Proxy with an `http://` address
 
 For every target, `ureq` 3 sends `CONNECT host:port` to an HTTP proxy. It cannot send a forwarded request with the full URL (`POST http://host:port/graphql/main`), which is what httpx sends for an `http://` target. The request line comes from `ureq-proto` (`AmendedRequest::prelude`), which writes only the authority form (for `CONNECT`) or the origin form.
@@ -66,7 +83,7 @@ For every target, `ureq` 3 sends `CONNECT host:port` to an HTTP proxy. It cannot
 Some proxies refuse `CONNECT` to ports other than 443, for example Squid with its default `SSL_ports` rule. If the address is `http://` and the proxy refuses the request, do one of these:
 
 - Let the proxy accept `CONNECT` to the Infrahub port.
-- Do not set `INFRAHUB_PROXY` when Infrahub is reachable without the proxy.
+- If Infrahub is reachable without the proxy, do not set `INFRAHUB_PROXY`, and add the Infrahub host to `NO_PROXY`.
 - Use an `https://` address.
 
 ## Default branch
