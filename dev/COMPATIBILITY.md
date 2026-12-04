@@ -89,3 +89,11 @@ Some proxies refuse `CONNECT` to ports other than 443, for example Squid with it
 ## Default branch
 
 The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `main`). It encodes the branch name like the SDK, which uses Python's `quote(branch, safe="")`. An empty value sends the query to `/graphql`, as the SDK does. The helper does not support `INFRAHUB_DEFAULT_BRANCH_FROM_GIT`.
+
+## Errors from the config file and from GraphQL
+
+- **Config file.** Infrahub reads the file only when `Path.exists()` is true (`load` in `backend/infrahub/config.py`). In Python 3.14, `Path.exists()` is false for a path that cannot be checked, for example a path through a file, a symlink loop or a parent directory without access. The helper uses the same check (`Path::exists` in Rust), so these paths give the defaults. If the file exists but the read fails, for example a directory, no read permission on the file or text that is not UTF-8, the helper stops with `Failed to read config file <path>: <reason>`.
+- **GraphQL errors.** Infrahub sends execution errors with HTTP 200. The SDK raises `GraphQLError` when the response has `errors`, also when it has `data`. The helper stops with `GraphQL error: <message>`, and joins several messages with ` | `.
+- **HTTP status of 400 or higher.** The helper does not read the body of the response, and shows `http status: <code>`. For 401 and 403, the SDK raises `AuthenticationError` with the server messages.
+
+The Python helper does not catch these exceptions, so it prints a traceback to stderr. The helper prints one line instead, on the same channel as its other errors: stdout for `infrahub-git-credential` and stderr for `infrahub-git-askpass` (see "Stdout vs stderr"). The exit code is 1 in both cases.
