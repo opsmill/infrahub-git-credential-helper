@@ -50,4 +50,4 @@ Token auth takes priority when both are configured. The GraphQL request also sen
 
 ## Tests and env vars
 
-Many tests exercise `InfrahubConfig::load()` by setting and removing process env vars. `env::set_var` / `env::remove_var` are `unsafe` in Rust 2024 edition because concurrent access is UB, so tests must run with `--test-threads=1` (wired into `make test` and both CI workflows).
+Many tests exercise `InfrahubConfig::load()` by setting and removing process env vars. `env::set_var` / `env::remove_var` are `unsafe` in Rust 2024 edition because concurrent access is UB, so tests must run with `--test-threads=1` (wired into `make test` and both CI workflows). Each test that reads the env starts with `set_env`, which clears every variable the helper reads and then sets the test values, so the result does not depend on the shell or on the test order.
