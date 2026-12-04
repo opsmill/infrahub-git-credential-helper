@@ -11,7 +11,8 @@ Two things worth knowing that aren't obvious from `pyproject.toml`:
 - Both binaries ship in **one** wheel — maturin supports multiple `[[bin]]`
   targets since v0.12.20 ([PR #948](https://github.com/PyO3/maturin/pull/948)).
 - The version comes from `Cargo.toml` (`dynamic = ["version"]`), so the
-  `Cargo.toml`-vs-tag check of the release workflow also covers the wheel.
+  `Cargo.toml`-vs-tag check of the release workflow also covers the wheel:
+  every build and publish job waits for it.
 
 ## CI / release flow
 
