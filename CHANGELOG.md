@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- A config file that exists but cannot be read (a directory, no permission, not UTF-8) is an error, as in Infrahub. Before, the helper used the defaults. A missing file still gives the defaults.
+- GraphQL errors from Infrahub are shown as `GraphQL error: <message>`, like the SDK raises them. Before, the helper showed `No data in API response` and dropped the server message.
+
 ## [0.3.4] - 2026-12-04
 
 ### Fixed

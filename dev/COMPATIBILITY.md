@@ -89,3 +89,10 @@ Some proxies refuse `CONNECT` to ports other than 443, for example Squid with it
 ## Default branch
 
 The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `main`). It encodes the branch name like the SDK, which uses Python's `quote(branch, safe="")`. An empty value sends the query to `/graphql`, as the SDK does. The helper does not support `INFRAHUB_DEFAULT_BRANCH_FROM_GIT`.
+
+## Errors from the config file and from GraphQL
+
+- **Config file.** Infrahub reads the file only when it exists (`load` in `backend/infrahub/config.py`). The helper uses the defaults only when the file does not exist. Any other read error, for example a directory, no permission or text that is not UTF-8, stops the helper with `Failed to read config file: <reason>`.
+- **GraphQL errors.** Infrahub sends execution errors with HTTP 200. The SDK raises `GraphQLError` when the response has `errors`, also when it has `data`. The helper stops with `GraphQL error: <message>`, and joins several messages with ` | `.
+
+The Python helper does not catch these exceptions, so it prints a traceback. The helper prints one line instead, on the same channel as its other errors. The exit code is 1 in both cases.
