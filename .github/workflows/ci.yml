@@ -91,7 +91,7 @@ jobs:
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: build --snapshot --clean
+          args: build --snapshot --clean --parallelism 1
 
   docker:
     name: Docker

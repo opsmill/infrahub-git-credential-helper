@@ -22,4 +22,8 @@ When `publish` is true (the release workflow), each job pushes an image digest, 
 
 `.goreleaser.yml` uses `cargo-zigbuild` to cross-compile four targets (linux amd64/arm64, darwin amd64/arm64). The `publish-binaries` job of `release.yml` runs it on one `macos-latest` runner. Zig is used purely as a cross-linker for C deps (e.g. `ring`); the Rust compiler is still `rustc`.
 
-The `binaries` job of `ci.yml` runs the same config with `goreleaser build --snapshot --clean` on every PR and every push to `main`. It does not upload the binaries.
+The `binaries` job of `ci.yml` runs the same config with `goreleaser build --snapshot --clean --parallelism 1` on every PR and every push to `main`. It does not upload the binaries.
+
+Both jobs run the builds one at a time with `--parallelism 1`. `cargo-zigbuild` creates its `ar` and `lib` symlinks without a lock, so two builds that start together can fail with `File exists`. Cargo locks the build directory, so the builds wait for each other anyway.
+
+`setup-zig` keeps its cache in `.zig-cache/` in the repository. `.gitignore` lists it, because `goreleaser release` stops when the git tree has untracked files. A restored cache, for example in a job that runs again, adds these files.
