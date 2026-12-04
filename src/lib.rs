@@ -377,7 +377,8 @@ mod tests {
     const NO_FILE: &str = "/nonexistent/infrahub.toml";
     const TOML_ADDRESS: &str = "[main]\ninternal_address = \"http://toml:9000\"\n";
 
-    /// Every env variable that the helper reads.
+    /// The env variables that `InfrahubConfig::load` reads.
+    /// If `load` reads a new variable, add it to this list.
     const ENV_VARS: &[&str] = &[
         "INFRAHUB_INTERNAL_ADDRESS",
         "INFRAHUB_API_TOKEN",
@@ -401,7 +402,7 @@ mod tests {
         "no_proxy",
     ];
 
-    /// Clear every variable that the helper reads, then set `vars`.
+    /// Clear every variable in `ENV_VARS`, then set `vars`.
     fn set_env(vars: &[(&str, &str)]) {
         // SAFETY: the tests run with `--test-threads=1`, so no other thread reads the env.
         unsafe {
@@ -476,6 +477,11 @@ mod tests {
         assert_eq!(config.username.as_deref(), Some("admin"));
         assert_eq!(config.password.as_deref(), Some("infrahub"));
         assert_eq!(config.timeout, 5);
+        let agent = build_agent(&config).unwrap();
+        assert_eq!(
+            agent.config().timeouts().global,
+            Some(Duration::from_secs(5))
+        );
 
         // A missing or invalid timeout gives the default.
         for vars in [&[][..], &[("INFRAHUB_TIMEOUT", "soon")]] {
@@ -614,10 +620,22 @@ mod tests {
     #[test]
     fn tls_system_store_by_default() {
         let agent = build_agent(&test_config()).unwrap();
+        let tls = agent.config().tls_config();
         assert!(matches!(
-            agent.config().tls_config().root_certs(),
+            tls.root_certs(),
             ureq::tls::RootCerts::PlatformVerifier
         ));
+        assert!(!tls.disable_verification());
+    }
+
+    #[test]
+    fn tls_insecure_disables_verification() {
+        let agent = build_agent(&InfrahubConfig {
+            tls: Tls::Insecure,
+            ..test_config()
+        })
+        .unwrap();
+        assert!(agent.config().tls_config().disable_verification());
     }
 
     /// Return the number of certificates that the agent trusts with `tls`.
@@ -626,7 +644,9 @@ mod tests {
             tls,
             ..test_config()
         })?;
-        match agent.config().tls_config().root_certs() {
+        let tls = agent.config().tls_config();
+        assert!(!tls.disable_verification());
+        match tls.root_certs() {
             ureq::tls::RootCerts::Specific(certs) => Ok(certs.len()),
             other => panic!("expected specific root certs, got {other:?}"),
         }
@@ -866,21 +886,30 @@ mod tests {
 
     #[test]
     fn fetch_queries_the_default_branch() {
-        for (branch, line) in [
+        for (var, line) in [
             (None, "POST /graphql/main HTTP/1.1"),
             (
-                Some("release/1.0 rc"),
+                Some(("INFRAHUB_DEFAULT_BRANCH", "release/1.0 rc")),
                 "POST /graphql/release%2F1.0%20rc HTTP/1.1",
             ),
             // An empty branch queries the default branch of the server, as in the SDK.
-            (Some(""), "POST /graphql HTTP/1.1"),
+            (
+                Some(("INFRAHUB_DEFAULT_BRANCH", "")),
+                "POST /graphql HTTP/1.1",
+            ),
+            // A username without a password does not log in.
+            (
+                Some(("INFRAHUB_USERNAME", "admin")),
+                "POST /graphql/main HTTP/1.1",
+            ),
         ] {
-            let vars: Vec<_> = branch
-                .map(|b| ("INFRAHUB_DEFAULT_BRANCH", b))
-                .into_iter()
-                .collect();
-            let requests = fetch_requests(&vars, vec![success_response()]);
-            assert_eq!(request_line(&requests[0]), line);
+            let requests = fetch_requests(var.as_slice(), vec![success_response()]);
+            let [query] = &requests[..] else {
+                panic!("{requests:?}")
+            };
+            assert_eq!(request_line(query), line);
+            assert!(!query.contains("\r\nx-infrahub-key:"), "{query}");
+            assert!(!query.contains("\r\nauthorization:"), "{query}");
         }
     }
 
