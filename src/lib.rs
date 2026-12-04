@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::time::Duration;
 
 use graphql_client::GraphQLQuery;
@@ -16,15 +17,14 @@ struct GetRepoCredential;
 use get_repo_credential::GetRepoCredentialCoreGenericRepositoryEdgesNodeCredentialNodeOn as CredentialOn;
 
 #[derive(Deserialize, Default)]
+#[serde(default)]
 struct TomlConfig {
-    main: Option<MainSection>,
-    #[serde(default)]
+    main: MainSection,
     http: HttpSection,
-    #[serde(default)]
     tls: TlsSection,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct MainSection {
     internal_address: Option<String>,
 }
@@ -40,46 +40,40 @@ struct TlsSection {
     ca_bundle: Option<String>,
 }
 
-pub struct InfrahubConfig {
-    pub address: String,
-    pub api_token: Option<String>,
-    pub username: Option<String>,
-    pub password: Option<String>,
-    pub timeout: u64,
-    pub proxy: Option<String>,
-    pub default_branch: String,
-    pub tls_insecure: bool,
+/// How the helper checks the TLS certificate of Infrahub.
+#[derive(Debug, PartialEq)]
+enum Tls {
+    Insecure,
     /// A file path or the PEM text itself, like Infrahub's CA settings.
-    pub tls_ca_file: Option<String>,
+    CaBundle(String),
+    System,
+}
+
+pub struct InfrahubConfig {
+    address: String,
+    api_token: Option<String>,
+    username: Option<String>,
+    password: Option<String>,
+    timeout: u64,
+    default_branch: String,
+    tls: Tls,
+    proxy: Option<String>,
+    /// The NO_PROXY list. It applies only to a proxy from the proxy variables, as in httpx.
+    no_proxy: Option<String>,
 }
 
 impl InfrahubConfig {
-    /// Load configuration with priority: env vars > TOML file.
+    /// Load the configuration from env vars and the TOML file at `config_path`. Env vars win.
     ///
     /// Address: INFRAHUB_INTERNAL_ADDRESS env > `[main].internal_address` from TOML.
     /// Auth: INFRAHUB_API_TOKEN (token auth) or INFRAHUB_USERNAME + INFRAHUB_PASSWORD (password auth).
     /// TLS: `http.tls_insecure` > `http.tls_ca_bundle` > `tls.ca_bundle` > SDK variables > system store.
-    /// Config file path: `--config-file` arg > INFRAHUB_CONFIG env > `infrahub.toml`.
-    pub fn load(config_file_override: Option<&str>) -> Result<Self, String> {
-        let api_token = env::var("INFRAHUB_API_TOKEN").ok();
-        let username = env::var("INFRAHUB_USERNAME").ok();
-        let password = env::var("INFRAHUB_PASSWORD").ok();
-        let proxy = setting("INFRAHUB_PROXY", None);
-        let timeout = env::var("INFRAHUB_TIMEOUT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(30);
-        let default_branch =
-            env::var("INFRAHUB_DEFAULT_BRANCH").unwrap_or_else(|_| "main".to_string());
-
-        let config_path = config_file_override
-            .map(String::from)
-            .or_else(|| env::var("INFRAHUB_CONFIG").ok())
-            .unwrap_or_else(|| "infrahub.toml".to_string());
+    /// Proxy: INFRAHUB_PROXY > the variable for the scheme of the address > ALL_PROXY, as in httpx.
+    pub fn load(config_path: &str) -> Result<Self, String> {
         // Read the file even when the address comes from env: it can hold the TLS settings.
         // Infrahub reads the file only when `Path.exists()` is true.
-        let file: TomlConfig = if std::path::Path::new(&config_path).exists() {
-            let content = fs::read_to_string(&config_path)
+        let file: TomlConfig = if Path::new(config_path).exists() {
+            let content = fs::read_to_string(config_path)
                 .map_err(|e| format!("Failed to read config file {config_path}: {e}"))?;
             toml::from_str(&content)
                 .map_err(|e| format!("Failed to parse config file {config_path}: {e}"))?
@@ -89,7 +83,7 @@ impl InfrahubConfig {
 
         let address = env::var("INFRAHUB_INTERNAL_ADDRESS")
             .ok()
-            .or(file.main.and_then(|m| m.internal_address))
+            .or(file.main.internal_address)
             .ok_or(
                 "No Infrahub server address configured. Set INFRAHUB_INTERNAL_ADDRESS or configure [main].internal_address in config file.",
             )?;
@@ -107,32 +101,51 @@ impl InfrahubConfig {
         let ca_bundle = setting("INFRAHUB_HTTP_TLS_CA_BUNDLE", file.http.tls_ca_bundle)
             .or_else(|| setting("INFRAHUB_TLS_CA_BUNDLE", file.tls.ca_bundle));
 
-        let (tls_insecure, tls_ca_file) = if http_insecure == Some(true) {
-            (true, None)
-        } else if ca_bundle.is_some() {
-            (false, ca_bundle)
+        // The first rule that applies wins. The SDK variables come last: Infrahub ignores them,
+        // but the README documents them.
+        let tls = if http_insecure == Some(true) {
+            Tls::Insecure
+        } else if let Some(bundle) = ca_bundle {
+            Tls::CaBundle(bundle)
+        } else if bool_setting(
+            setting("INFRAHUB_TLS_INSECURE", None),
+            "INFRAHUB_TLS_INSECURE",
+        )? == Some(true)
+        {
+            Tls::Insecure
+        } else if let Some(ca_file) = setting("INFRAHUB_TLS_CA_FILE", None) {
+            Tls::CaBundle(ca_file)
         } else {
-            // The SDK variables come last: Infrahub ignores them, but the README documents them.
-            let sdk_insecure = bool_setting(
-                setting("INFRAHUB_TLS_INSECURE", None),
-                "INFRAHUB_TLS_INSECURE",
-            )?;
-            (
-                sdk_insecure == Some(true),
-                setting("INFRAHUB_TLS_CA_FILE", None),
-            )
+            Tls::System
+        };
+
+        let (proxy, no_proxy) = match setting("INFRAHUB_PROXY", None) {
+            Some(url) => (Some(url), None),
+            None => {
+                let scheme_var = if address.to_ascii_lowercase().starts_with("https://") {
+                    "https_proxy"
+                } else {
+                    "http_proxy"
+                };
+                let url = proxy_env(scheme_var).or_else(|| proxy_env("all_proxy"));
+                (url, proxy_env("no_proxy"))
+            }
         };
 
         Ok(Self {
             address,
-            api_token,
-            username,
-            password,
-            timeout,
+            api_token: env::var("INFRAHUB_API_TOKEN").ok(),
+            username: env::var("INFRAHUB_USERNAME").ok(),
+            password: env::var("INFRAHUB_PASSWORD").ok(),
+            timeout: env::var("INFRAHUB_TIMEOUT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(30),
+            default_branch: env::var("INFRAHUB_DEFAULT_BRANCH")
+                .unwrap_or_else(|_| "main".to_string()),
+            tls,
             proxy,
-            default_branch,
-            tls_insecure,
-            tls_ca_file,
+            no_proxy,
         })
     }
 }
@@ -174,52 +187,15 @@ fn proxy_env(lowercase_name: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// Select the proxy like httpx: `INFRAHUB_PROXY` for every request, else the variable for
-/// the scheme of the address, else `ALL_PROXY`.
-fn select_proxy(config: &InfrahubConfig) -> Result<Option<ureq::Proxy>, String> {
-    let invalid = |e: ureq::Error| format!("Invalid proxy URL: {e}");
-    if let Some(url) = &config.proxy {
-        return ureq::Proxy::new(url).map(Some).map_err(invalid);
-    }
-
-    let scheme_var = if config.address.to_ascii_lowercase().starts_with("https://") {
-        "https_proxy"
-    } else {
-        "http_proxy"
-    };
-    let Some(url) = proxy_env(scheme_var).or_else(|| proxy_env("all_proxy")) else {
-        return Ok(None);
-    };
-    let proxy = ureq::Proxy::new(&url).map_err(invalid)?;
-    let Some(no_proxy) = proxy_env("no_proxy") else {
-        return Ok(Some(proxy));
-    };
-
-    // Only the proxy builder takes a NO_PROXY list, so copy the parsed proxy into one.
-    let mut builder = ureq::Proxy::builder(proxy.protocol())
-        .host(proxy.host())
-        .port(proxy.port());
-    if let Some(username) = proxy.username() {
-        builder = builder.username(username);
-    }
-    if let Some(password) = proxy.password() {
-        builder = builder.password(password);
-    }
-    for entry in no_proxy.split(',') {
-        builder = builder.no_proxy(entry.trim());
-    }
-    builder.build().map(Some).map_err(invalid)
-}
-
 /// Load the certificates of a CA setting, which holds a file path or the PEM text itself.
 fn load_ca_bundle(value: &str) -> Result<ureq::tls::RootCerts, String> {
     let pem = if value.contains("-----BEGIN ") {
         let text = value.trim();
-        // Env files cannot always hold line breaks, so Infrahub also reads a literal "\n".
-        if !text.contains('\n') {
-            text.replace("\\n", "\n").into_bytes()
-        } else {
+        if text.contains('\n') {
             text.as_bytes().to_vec()
+        } else {
+            // Env files cannot always hold line breaks, so Infrahub also reads a literal "\n".
+            text.replace("\\n", "\n").into_bytes()
         }
     } else {
         fs::read(value).map_err(|e| format!("Failed to read CA file: {e}"))?
@@ -227,9 +203,9 @@ fn load_ca_bundle(value: &str) -> Result<ureq::tls::RootCerts, String> {
 
     let mut certs = Vec::new();
     for item in ureq::tls::parse_pem(&pem) {
-        match item.map_err(|e| format!("Failed to parse CA certificate: {e}"))? {
-            ureq::tls::PemItem::Certificate(cert) => certs.push(cert),
-            _ => continue,
+        let item = item.map_err(|e| format!("Failed to parse CA certificate: {e}"))?;
+        if let ureq::tls::PemItem::Certificate(cert) = item {
+            certs.push(cert);
         }
     }
     if certs.is_empty() {
@@ -255,33 +231,56 @@ fn graphql_url(address: &str, branch: &str) -> String {
 }
 
 fn build_agent(config: &InfrahubConfig) -> Result<ureq::Agent, String> {
-    let mut tls_builder = ureq::tls::TlsConfig::builder();
-
-    if config.tls_insecure {
-        tls_builder = tls_builder.disable_verification(true);
-    } else if let Some(ca_bundle) = &config.tls_ca_file {
+    let tls = ureq::tls::TlsConfig::builder();
+    let tls = match &config.tls {
+        Tls::Insecure => tls.disable_verification(true),
         // Trust only the bundle, as Infrahub does.
-        tls_builder = tls_builder.root_certs(load_ca_bundle(ca_bundle)?);
-    } else {
-        tls_builder = tls_builder.root_certs(ureq::tls::RootCerts::PlatformVerifier);
-    }
+        Tls::CaBundle(bundle) => tls.root_certs(load_ca_bundle(bundle)?),
+        Tls::System => tls.root_certs(ureq::tls::RootCerts::PlatformVerifier),
+    };
 
     // Always set the proxy: the default config takes the first proxy variable for every scheme.
     Ok(ureq::config::Config::builder()
         .timeout_global(Some(Duration::from_secs(config.timeout)))
-        .tls_config(tls_builder.build())
-        .proxy(select_proxy(config)?)
+        .tls_config(tls.build())
+        .proxy(build_proxy(config)?)
         .build()
         .new_agent())
 }
 
-/// Authenticate with Infrahub and return the auth header (key, value).
+fn build_proxy(config: &InfrahubConfig) -> Result<Option<ureq::Proxy>, String> {
+    let Some(url) = &config.proxy else {
+        return Ok(None);
+    };
+    let invalid = |e: ureq::Error| format!("Invalid proxy URL: {e}");
+    let proxy = ureq::Proxy::new(url).map_err(invalid)?;
+    let Some(no_proxy) = &config.no_proxy else {
+        return Ok(Some(proxy));
+    };
+
+    // Only the proxy builder takes a NO_PROXY list, so copy the parsed proxy into one.
+    let mut builder = ureq::Proxy::builder(proxy.protocol())
+        .host(proxy.host())
+        .port(proxy.port());
+    if let Some(username) = proxy.username() {
+        builder = builder.username(username);
+    }
+    if let Some(password) = proxy.password() {
+        builder = builder.password(password);
+    }
+    for entry in no_proxy.split(',') {
+        builder = builder.no_proxy(entry.trim());
+    }
+    builder.build().map(Some).map_err(invalid)
+}
+
+/// Authenticate with Infrahub and return the auth header (name, value).
 fn resolve_auth_header(
     agent: &ureq::Agent,
     config: &InfrahubConfig,
-) -> Result<Option<(String, String)>, String> {
+) -> Result<Option<(&'static str, String)>, String> {
     if let Some(token) = &config.api_token {
-        return Ok(Some(("X-INFRAHUB-KEY".to_string(), token.clone())));
+        return Ok(Some(("X-INFRAHUB-KEY", token.clone())));
     }
 
     if let (Some(username), Some(password)) = (&config.username, &config.password) {
@@ -299,10 +298,7 @@ fn resolve_auth_header(
         let access_token = data["access_token"]
             .as_str()
             .ok_or("Authentication response missing access_token")?;
-        return Ok(Some((
-            "Authorization".to_string(),
-            format!("Bearer {access_token}"),
-        )));
+        return Ok(Some(("Authorization", format!("Bearer {access_token}"))));
     }
 
     Ok(None)
@@ -326,13 +322,13 @@ pub fn fetch_credential(
         .post(&url)
         .header("Content-Type", "application/json")
         .header("X-Infrahub-Tracker", "infrahub-git-credential-helper");
-    if let Some((key, value)) = &auth_header {
-        req = req.header(key.as_str(), value.as_str());
+    if let Some((name, value)) = auth_header {
+        req = req.header(name, value);
     }
 
-    let mut resp = req.send_json(&request_body).map_err(|e| format!("{e}"))?;
+    let mut resp = req.send_json(&request_body).map_err(|e| e.to_string())?;
     let response_body: graphql_client::Response<get_repo_credential::ResponseData> =
-        resp.body_mut().read_json().map_err(|e| format!("{e}"))?;
+        resp.body_mut().read_json().map_err(|e| e.to_string())?;
 
     extract_credential(response_body)
 }
@@ -347,172 +343,42 @@ fn extract_credential(
     }
     let data = response.data.ok_or("No data in API response")?;
 
-    let edges = &data.core_generic_repository.edges;
-    if edges.is_empty() {
-        return Err("Repository not found in the database.".to_string());
-    }
-
-    let repo_node = edges[0]
-        .node
-        .as_ref()
+    let repository = data
+        .core_generic_repository
+        .edges
+        .into_iter()
+        .next()
+        .and_then(|edge| edge.node)
         .ok_or("Repository not found in the database.")?;
-    let cred_node = repo_node
+    let credential = repository
         .credential
         .node
-        .as_ref()
         .ok_or("Repository doesn't have credentials defined.")?;
+    let CredentialOn::CorePasswordCredential(credential) = credential.on;
 
-    match cred_node.on {
-        CredentialOn::CorePasswordCredential(ref cred) => {
-            let username = cred
-                .username
-                .as_ref()
-                .and_then(|u| u.value.clone())
-                .ok_or("Failed to extract username from credentials.")?;
-            let password = cred
-                .password
-                .as_ref()
-                .and_then(|p| p.value.clone())
-                .ok_or("Failed to extract password from credentials.")?;
-            Ok((username, password))
-        }
-    }
+    let username = credential
+        .username
+        .and_then(|u| u.value)
+        .ok_or("Failed to extract username from credentials.")?;
+    let password = credential
+        .password
+        .and_then(|p| p.value)
+        .ok_or("Failed to extract password from credentials.")?;
+    Ok((username, password))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // SAFETY: `env::set_var`/`remove_var` are unsafe because concurrent access to
-    // env vars is undefined behavior. These tests run single-threaded (`--test-threads=1`
-    // in Makefile) so no concurrent access occurs.
-
-    unsafe fn set_env(key: &str, val: &str) {
-        unsafe { env::set_var(key, val) };
-    }
-
-    unsafe fn remove_env(key: &str) {
-        unsafe { env::remove_var(key) };
-    }
-
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("infrahub-test-{name}-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn config_env_var_overrides_everything() {
-        let dir = temp_dir("env-override");
-        let path = dir.join("test.toml");
-        fs::write(&path, "[main]\ninternal_address = \"http://toml:9000\"\n").unwrap();
-
-        unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000") };
-        let config = InfrahubConfig::load(Some(path.to_str().unwrap())).unwrap();
-        assert_eq!(config.address, "http://env:8000");
-
-        unsafe { remove_env("INFRAHUB_INTERNAL_ADDRESS") };
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn config_falls_back_to_toml() {
-        unsafe {
-            remove_env("INFRAHUB_INTERNAL_ADDRESS");
-            remove_env("INFRAHUB_API_TOKEN");
-        }
-
-        let dir = temp_dir("toml-fallback");
-        let path = dir.join("test.toml");
-        fs::write(&path, "[main]\ninternal_address = \"http://toml:9000\"\n").unwrap();
-
-        let config = InfrahubConfig::load(Some(path.to_str().unwrap())).unwrap();
-        assert_eq!(config.address, "http://toml:9000");
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn config_api_token_from_env() {
-        unsafe {
-            set_env("INFRAHUB_INTERNAL_ADDRESS", "http://test:8000");
-            set_env("INFRAHUB_API_TOKEN", "secret123");
-        }
-        let config = InfrahubConfig::load(None).unwrap();
-        assert_eq!(config.api_token.as_deref(), Some("secret123"));
-        unsafe {
-            remove_env("INFRAHUB_INTERNAL_ADDRESS");
-            remove_env("INFRAHUB_API_TOKEN");
-        }
-    }
-
-    #[test]
-    fn config_username_password_from_env() {
-        unsafe {
-            set_env("INFRAHUB_INTERNAL_ADDRESS", "http://test:8000");
-            set_env("INFRAHUB_USERNAME", "admin");
-            set_env("INFRAHUB_PASSWORD", "infrahub");
-        }
-        let config = InfrahubConfig::load(None).unwrap();
-        assert_eq!(config.username.as_deref(), Some("admin"));
-        assert_eq!(config.password.as_deref(), Some("infrahub"));
-        unsafe {
-            remove_env("INFRAHUB_INTERNAL_ADDRESS");
-            remove_env("INFRAHUB_USERNAME");
-            remove_env("INFRAHUB_PASSWORD");
-        }
-    }
-
-    #[test]
-    fn config_errors_when_no_address_available() {
-        unsafe { remove_env("INFRAHUB_INTERNAL_ADDRESS") };
-        let result = InfrahubConfig::load(Some("/nonexistent/path.toml"));
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn config_errors_on_toml_without_address() {
-        unsafe { remove_env("INFRAHUB_INTERNAL_ADDRESS") };
-
-        let dir = temp_dir("no-address");
-        let path = dir.join("test.toml");
-        fs::write(&path, "[main]\n").unwrap();
-
-        let result = InfrahubConfig::load(Some(path.to_str().unwrap()));
-        assert!(result.is_err());
-
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn config_unreadable_file_is_an_error() {
-        clear_env();
-        let dir = temp_dir("unreadable");
-        let not_utf8 = dir.join("not-utf8.toml");
-        fs::write(&not_utf8, b"\xff\xfe").unwrap();
-        // These paths exist, so Infrahub also fails to read them.
-        for path in [&dir, &not_utf8] {
-            let path = path.to_str().unwrap();
-            let err = InfrahubConfig::load(Some(path)).err().unwrap();
-            assert!(
-                err.starts_with(&format!("Failed to read config file {path}: ")),
-                "{err}"
-            );
-        }
-
-        // `Path.exists()` is false for a path through a file, so Infrahub uses the defaults.
-        unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000") };
-        let through_file = not_utf8.join("infrahub.toml");
-        let config = InfrahubConfig::load(Some(through_file.to_str().unwrap())).unwrap();
-        assert_eq!(config.address, "http://env:8000");
-
-        unsafe { remove_env("INFRAHUB_INTERNAL_ADDRESS") };
-        fs::remove_dir_all(&dir).ok();
-    }
+    use serde_json::{Value, json};
 
     const CA1: &str = include_str!("../testdata/ca1.pem");
     const CA2: &str = include_str!("../testdata/ca2.pem");
+    const NO_FILE: &str = "/nonexistent/infrahub.toml";
+    const TOML_ADDRESS: &str = "[main]\ninternal_address = \"http://toml:9000\"\n";
 
+    /// The env variables that `InfrahubConfig::load` reads.
+    /// If `load` reads a new variable, add it to this list.
     const ENV_VARS: &[&str] = &[
         "INFRAHUB_INTERNAL_ADDRESS",
         "INFRAHUB_API_TOKEN",
@@ -520,7 +386,6 @@ mod tests {
         "INFRAHUB_PASSWORD",
         "INFRAHUB_PROXY",
         "INFRAHUB_TIMEOUT",
-        "INFRAHUB_CONFIG",
         "INFRAHUB_DEFAULT_BRANCH",
         "INFRAHUB_HTTP_TLS_INSECURE",
         "INFRAHUB_HTTP_TLS_CA_BUNDLE",
@@ -537,130 +402,163 @@ mod tests {
         "no_proxy",
     ];
 
-    fn clear_env() {
-        for key in ENV_VARS {
-            unsafe { remove_env(key) };
+    /// Clear every variable in `ENV_VARS`, then set `vars`.
+    fn set_env(vars: &[(&str, &str)]) {
+        // SAFETY: the tests run with `--test-threads=1`, so no other thread reads the env.
+        unsafe {
+            for name in ENV_VARS {
+                env::remove_var(name);
+            }
+            for (name, value) in vars {
+                env::set_var(name, value);
+            }
         }
     }
 
-    /// Load the config from a TOML file that holds `extra` after a `[main]` address.
-    fn load_with_toml(name: &str, extra: &str) -> Result<InfrahubConfig, String> {
-        let dir = temp_dir(name);
-        let path = dir.join("test.toml");
-        fs::write(
-            &path,
-            format!("[main]\ninternal_address = \"http://toml:9000\"\n{extra}"),
-        )
-        .unwrap();
-        let result = InfrahubConfig::load(Some(path.to_str().unwrap()));
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("infrahub-test-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Load the config with only `vars` set, from a TOML file that holds `toml`.
+    fn load_config(vars: &[(&str, &str)], toml: &str) -> Result<InfrahubConfig, String> {
+        set_env(vars);
+        let dir = temp_dir("config");
+        let path = dir.join("infrahub.toml");
+        fs::write(&path, toml).unwrap();
+        let result = InfrahubConfig::load(path.to_str().unwrap());
         fs::remove_dir_all(&dir).ok();
         result
     }
 
-    #[test]
-    fn tls_http_insecure_from_env() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_HTTP_TLS_INSECURE", "true") };
-        let config = load_with_toml("http-insecure-env", "").unwrap();
-        assert!(config.tls_insecure);
-        clear_env();
+    fn test_config() -> InfrahubConfig {
+        InfrahubConfig {
+            address: "http://test:8000".to_string(),
+            api_token: None,
+            username: None,
+            password: None,
+            timeout: 60,
+            default_branch: "main".to_string(),
+            tls: Tls::System,
+            proxy: None,
+            no_proxy: None,
+        }
     }
 
     #[test]
-    fn tls_http_insecure_from_toml() {
-        clear_env();
-        let config = load_with_toml("http-insecure-toml", "[http]\ntls_insecure = true\n").unwrap();
-        assert!(config.tls_insecure);
-    }
-
-    #[test]
-    fn tls_settings_read_from_toml_when_address_from_env() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000") };
-        let config = load_with_toml(
-            "tls-toml-env-address",
-            "[tls]\nca_bundle = \"/ca/global.pem\"\n",
-        )
-        .unwrap();
+    fn config_address_from_env_then_toml() {
+        let vars = [("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")];
+        let config = load_config(&vars, TOML_ADDRESS).unwrap();
         assert_eq!(config.address, "http://env:8000");
-        assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/global.pem"));
-        clear_env();
-    }
+        let config = load_config(&[], TOML_ADDRESS).unwrap();
+        assert_eq!(config.address, "http://toml:9000");
 
-    #[test]
-    fn tls_http_insecure_wins_over_ca_bundles() {
-        clear_env();
-        unsafe {
-            set_env("INFRAHUB_HTTP_TLS_INSECURE", "true");
-            set_env("INFRAHUB_HTTP_TLS_CA_BUNDLE", "/ca/http.pem");
-            set_env("INFRAHUB_TLS_CA_BUNDLE", "/ca/global.pem");
+        set_env(&[]);
+        for result in [InfrahubConfig::load(NO_FILE), load_config(&[], "[main]\n")] {
+            let err = result.err().unwrap();
+            assert!(
+                err.starts_with("No Infrahub server address configured."),
+                "{err}"
+            );
         }
-        let config = load_with_toml("http-insecure-wins", "").unwrap();
-        assert!(config.tls_insecure);
-        assert_eq!(config.tls_ca_file, None);
-        clear_env();
     }
 
     #[test]
-    fn tls_http_ca_bundle_wins_over_global_ca_bundle() {
-        clear_env();
-        unsafe {
-            set_env("INFRAHUB_HTTP_TLS_CA_BUNDLE", "/ca/http.pem");
-            set_env("INFRAHUB_TLS_CA_BUNDLE", "/ca/global.pem");
+    fn config_values_from_env() {
+        let vars = [
+            ("INFRAHUB_API_TOKEN", "secret123"),
+            ("INFRAHUB_USERNAME", "admin"),
+            ("INFRAHUB_PASSWORD", "infrahub"),
+            ("INFRAHUB_TIMEOUT", "5"),
+        ];
+        let config = load_config(&vars, TOML_ADDRESS).unwrap();
+        assert_eq!(config.api_token.as_deref(), Some("secret123"));
+        assert_eq!(config.username.as_deref(), Some("admin"));
+        assert_eq!(config.password.as_deref(), Some("infrahub"));
+        assert_eq!(config.timeout, 5);
+        let agent = build_agent(&config).unwrap();
+        assert_eq!(
+            agent.config().timeouts().global,
+            Some(Duration::from_secs(5))
+        );
+
+        // A missing or invalid timeout gives the default.
+        for vars in [&[][..], &[("INFRAHUB_TIMEOUT", "soon")]] {
+            assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 30);
         }
-        let config = load_with_toml("http-ca-wins", "").unwrap();
-        assert!(!config.tls_insecure);
-        assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/http.pem"));
-        clear_env();
     }
 
     #[test]
-    fn tls_global_ca_bundle_from_toml() {
-        clear_env();
-        let config =
-            load_with_toml("global-ca-toml", "[tls]\nca_bundle = \"/ca/global.pem\"\n").unwrap();
-        assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/global.pem"));
+    fn config_file_errors() {
+        let dir = temp_dir("unreadable");
+        let not_utf8 = dir.join("not-utf8.toml");
+        fs::write(&not_utf8, b"\xff\xfe").unwrap();
+        // These paths exist, so Infrahub also fails to read them.
+        set_env(&[]);
+        for path in [&dir, &not_utf8] {
+            let path = path.to_str().unwrap();
+            let err = InfrahubConfig::load(path).err().unwrap();
+            assert!(
+                err.starts_with(&format!("Failed to read config file {path}: ")),
+                "{err}"
+            );
+        }
+
+        // `Path.exists()` is false for a path through a file, so Infrahub uses the defaults.
+        set_env(&[("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")]);
+        let through_file = not_utf8.join("infrahub.toml");
+        let config = InfrahubConfig::load(through_file.to_str().unwrap()).unwrap();
+        assert_eq!(config.address, "http://env:8000");
+        fs::remove_dir_all(&dir).ok();
+
+        let err = load_config(&[], "[main").err().unwrap();
+        assert!(err.starts_with("Failed to parse config file "), "{err}");
+    }
+
+    fn bundle(value: &str) -> Tls {
+        Tls::CaBundle(value.to_string())
+    }
+
+    /// Check the TLS rule of the config with only `vars` set and `toml` in the file.
+    fn assert_tls(vars: &[(&str, &str)], toml: &str, expected: Tls) {
+        let config = load_config(vars, &format!("{TOML_ADDRESS}{toml}")).unwrap();
+        assert_eq!(config.tls, expected, "{vars:?} {toml:?}");
+    }
+
+    #[test]
+    fn tls_first_rule_wins() {
+        let http_bundle = ("INFRAHUB_HTTP_TLS_CA_BUNDLE", "/ca/http.pem");
+        let global_bundle = ("INFRAHUB_TLS_CA_BUNDLE", "/ca/global.pem");
+        let sdk_insecure = ("INFRAHUB_TLS_INSECURE", "true");
+        let sdk_ca_file = ("INFRAHUB_TLS_CA_FILE", "/ca/sdk.pem");
+
+        // 1. http.tls_insecure, from env or TOML.
+        let vars = [("INFRAHUB_HTTP_TLS_INSECURE", "true"), http_bundle];
+        assert_tls(&vars, "", Tls::Insecure);
+        assert_tls(&[], "[http]\ntls_insecure = true\n", Tls::Insecure);
+        // 2. http.tls_ca_bundle, then 3. tls.ca_bundle, also from TOML when the address is in env.
+        assert_tls(&[http_bundle, global_bundle], "", bundle("/ca/http.pem"));
+        let vars = [("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")];
+        let toml = "[tls]\nca_bundle = \"/ca/global.pem\"\n";
+        assert_tls(&vars, toml, bundle("/ca/global.pem"));
+        // 4. The SDK variables, only when no Infrahub setting applies.
+        let vars = [sdk_insecure, sdk_ca_file, global_bundle];
+        assert_tls(&vars, "", bundle("/ca/global.pem"));
+        assert_tls(&[sdk_insecure, sdk_ca_file], "", Tls::Insecure);
+        assert_tls(&[sdk_ca_file], "", bundle("/ca/sdk.pem"));
+        // 5. The system store.
+        assert_tls(&[], "", Tls::System);
     }
 
     #[test]
     fn tls_env_wins_over_toml() {
-        clear_env();
-        unsafe {
-            set_env("INFRAHUB_HTTP_TLS_INSECURE", "false");
-            set_env("INFRAHUB_HTTP_TLS_CA_BUNDLE", "/ca/env.pem");
-        }
+        let vars = [
+            ("INFRAHUB_HTTP_TLS_INSECURE", "false"),
+            ("INFRAHUB_HTTP_TLS_CA_BUNDLE", "/ca/env.pem"),
+        ];
         let toml = "[http]\ntls_insecure = true\ntls_ca_bundle = \"/ca/toml.pem\"\n";
-        let config = load_with_toml("tls-env-wins", toml).unwrap();
-        assert!(!config.tls_insecure);
-        assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/env.pem"));
-        clear_env();
-    }
-
-    #[test]
-    fn tls_sdk_variables_are_the_last_fallback() {
-        clear_env();
-        unsafe {
-            set_env("INFRAHUB_TLS_INSECURE", "true");
-            set_env("INFRAHUB_TLS_CA_FILE", "/ca/sdk.pem");
-            set_env("INFRAHUB_TLS_CA_BUNDLE", "/ca/global.pem");
-        }
-        let config = load_with_toml("sdk-last", "").unwrap();
-        assert!(!config.tls_insecure);
-        assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/global.pem"));
-        clear_env();
-    }
-
-    #[test]
-    fn tls_sdk_variables_still_work_alone() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_TLS_CA_FILE", "/ca/sdk.pem") };
-        let config = load_with_toml("sdk-ca-alone", "").unwrap();
-        assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/sdk.pem"));
-
-        unsafe { set_env("INFRAHUB_TLS_INSECURE", "true") };
-        let config = load_with_toml("sdk-insecure-alone", "").unwrap();
-        assert!(config.tls_insecure);
-        clear_env();
+        assert_tls(&vars, toml, bundle("/ca/env.pem"));
     }
 
     const INSECURE_VARS: [&str; 2] = ["INFRAHUB_HTTP_TLS_INSECURE", "INFRAHUB_TLS_INSECURE"];
@@ -668,7 +566,6 @@ mod tests {
     #[test]
     fn tls_insecure_accepts_pydantic_booleans() {
         for name in INSECURE_VARS {
-            clear_env();
             for (value, expected) in [
                 ("true", true),
                 ("TRUE", true),
@@ -684,203 +581,104 @@ mod tests {
                 ("f", false),
                 ("n", false),
             ] {
-                unsafe { set_env(name, value) };
-                let config = load_with_toml("pydantic-bool", "").unwrap();
-                assert_eq!(config.tls_insecure, expected, "{name}={value:?}");
+                let tls = if expected { Tls::Insecure } else { Tls::System };
+                assert_tls(&[(name, value)], "", tls);
             }
         }
-        clear_env();
+        // In TOML, the value can also be a string or an integer.
+        assert_tls(&[], "[http]\ntls_insecure = \"yes\"\n", Tls::Insecure);
+        assert_tls(&[], "[http]\ntls_insecure = 1\n", Tls::Insecure);
     }
 
     #[test]
     fn tls_insecure_rejects_invalid_boolean() {
         for name in INSECURE_VARS {
-            clear_env();
-            unsafe { set_env(name, "maybe") };
-            let err = load_with_toml("invalid-bool", "").err().unwrap();
+            let err = load_config(&[(name, "maybe")], TOML_ADDRESS).err().unwrap();
             assert!(err.contains(&format!("for {name}")), "{err}");
         }
-        clear_env();
     }
 
     #[test]
     fn tls_blank_values_count_as_unset() {
         for blank in ["", "  "] {
-            clear_env();
-            unsafe { set_env("INFRAHUB_TLS_CA_BUNDLE", blank) };
-            let config =
-                load_with_toml("blank-ca", "[tls]\nca_bundle = \"/ca/toml.pem\"\n").unwrap();
-            assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/toml.pem"));
+            let toml = "[tls]\nca_bundle = \"/ca/toml.pem\"\n";
+            assert_tls(
+                &[("INFRAHUB_TLS_CA_BUNDLE", blank)],
+                toml,
+                bundle("/ca/toml.pem"),
+            );
 
-            // With every TLS variable blank, the system store applies.
-            unsafe {
-                set_env("INFRAHUB_TLS_CA_FILE", blank);
-                set_env("INFRAHUB_TLS_INSECURE", blank);
-            }
-            let config = load_with_toml("blank-all", "").unwrap();
-            assert!(!config.tls_insecure, "{blank:?}");
-            assert!(matches!(
-                build_agent(&config)
-                    .unwrap()
-                    .config()
-                    .tls_config()
-                    .root_certs(),
-                ureq::tls::RootCerts::PlatformVerifier
-            ));
+            let vars = [
+                ("INFRAHUB_TLS_CA_BUNDLE", blank),
+                ("INFRAHUB_TLS_CA_FILE", blank),
+                ("INFRAHUB_TLS_INSECURE", blank),
+            ];
+            assert_tls(&vars, "", Tls::System);
         }
-        clear_env();
     }
 
-    fn root_cert_count(config: &InfrahubConfig) -> usize {
-        let agent = build_agent(config).unwrap();
-        match agent.config().tls_config().root_certs() {
-            ureq::tls::RootCerts::Specific(certs) => certs.len(),
+    #[test]
+    fn tls_system_store_by_default() {
+        let agent = build_agent(&test_config()).unwrap();
+        let tls = agent.config().tls_config();
+        assert!(matches!(
+            tls.root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
+        assert!(!tls.disable_verification());
+    }
+
+    #[test]
+    fn tls_insecure_disables_verification() {
+        let agent = build_agent(&InfrahubConfig {
+            tls: Tls::Insecure,
+            ..test_config()
+        })
+        .unwrap();
+        assert!(agent.config().tls_config().disable_verification());
+    }
+
+    /// Return the number of certificates that the agent trusts with `tls`.
+    fn root_cert_count(tls: Tls) -> Result<usize, String> {
+        let agent = build_agent(&InfrahubConfig {
+            tls,
+            ..test_config()
+        })?;
+        let tls = agent.config().tls_config();
+        assert!(!tls.disable_verification());
+        match tls.root_certs() {
+            ureq::tls::RootCerts::Specific(certs) => Ok(certs.len()),
             other => panic!("expected specific root certs, got {other:?}"),
         }
     }
 
     #[test]
-    fn tls_uses_system_store_by_default() {
-        let config = test_config(None, None, None);
-        let agent = build_agent(&config).unwrap();
-        assert!(matches!(
-            agent.config().tls_config().root_certs(),
-            ureq::tls::RootCerts::PlatformVerifier
-        ));
-    }
-
-    #[test]
-    fn tls_ca_bundle_accepts_pem_text() {
-        let mut config = test_config(None, None, None);
-        config.tls_ca_file = Some(CA1.to_string());
-        assert_eq!(root_cert_count(&config), 1);
-    }
-
-    #[test]
-    fn tls_ca_bundle_accepts_pem_text_with_escaped_newlines() {
-        let mut config = test_config(None, None, None);
-        config.tls_ca_file = Some(CA1.trim().replace('\n', "\\n"));
-        assert_eq!(root_cert_count(&config), 1);
-    }
-
-    #[test]
-    fn tls_ca_bundle_loads_every_certificate() {
+    fn tls_ca_bundle_accepts_pem_text_and_files() {
         let dir = temp_dir("bundle");
         let path = dir.join("bundle.pem");
         fs::write(&path, format!("{CA1}{CA2}")).unwrap();
-        let mut config = test_config(None, None, None);
-        config.tls_ca_file = Some(path.to_str().unwrap().to_string());
-        assert_eq!(root_cert_count(&config), 2);
+
+        assert_eq!(root_cert_count(bundle(CA1)), Ok(1));
+        let one_line = CA1.trim().replace('\n', "\\n");
+        assert_eq!(root_cert_count(bundle(&one_line)), Ok(1));
+        // The helper loads every certificate in the bundle.
+        assert_eq!(root_cert_count(bundle(path.to_str().unwrap())), Ok(2));
         fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
-    fn tls_ca_bundle_missing_file_is_an_error() {
-        let mut config = test_config(None, None, None);
-        config.tls_ca_file = Some("/nonexistent/ca.pem".to_string());
-        let err = build_agent(&config).err().unwrap();
-        assert!(err.starts_with("Failed to read CA file"), "{err}");
-    }
-
-    #[test]
-    fn tls_ca_bundle_without_certificate_is_an_error() {
+    fn tls_ca_bundle_errors() {
         let dir = temp_dir("no-cert");
         let path = dir.join("empty.pem");
         fs::write(&path, "not a certificate\n").unwrap();
-        let mut config = test_config(None, None, None);
-        config.tls_ca_file = Some(path.to_str().unwrap().to_string());
-        assert!(build_agent(&config).is_err());
+        for (value, error) in [
+            ("/nonexistent/ca.pem", "Failed to read CA file: "),
+            (path.to_str().unwrap(), "Failed to parse CA certificate: "),
+        ] {
+            let err = root_cert_count(bundle(value)).unwrap_err();
+            assert!(err.starts_with(error), "{err}");
+        }
         fs::remove_dir_all(&dir).ok();
-    }
-
-    const SUCCESS_RESPONSE: &str = r#"{
-        "data": {
-            "CoreGenericRepository": {
-                "edges": [{
-                    "node": {
-                        "__typename": "CoreRepository",
-                        "id": "repo-1",
-                        "credential": {
-                            "node": {
-                                "__typename": "CorePasswordCredential",
-                                "id": "cred-1",
-                                "username": { "value": "myuser" },
-                                "password": { "value": "mypass" }
-                            }
-                        }
-                    }
-                }]
-            }
-        }
-    }"#;
-
-    /// Answer one request over plain HTTP and return the request line the helper sent.
-    fn serve_once() -> (String, std::thread::JoinHandle<String>) {
-        use std::io::{BufRead, BufReader, Read, Write};
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        let handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request_line = String::new();
-            reader.read_line(&mut request_line).unwrap();
-            let mut content_length = 0;
-            loop {
-                let mut header = String::new();
-                reader.read_line(&mut header).unwrap();
-                if header.trim().is_empty() {
-                    break;
-                }
-                if let Some((name, value)) = header.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    content_length = value.trim().parse().unwrap();
-                }
-            }
-            let mut body = vec![0; content_length];
-            reader.read_exact(&mut body).unwrap();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SUCCESS_RESPONSE}",
-                SUCCESS_RESPONSE.len()
-            )
-            .unwrap();
-            request_line.trim_end().to_string()
-        });
-        (address, handle)
-    }
-
-    fn fetch_request_line(default_branch: Option<&str>) -> String {
-        clear_env();
-        let (address, server) = serve_once();
-        unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", &address) };
-        if let Some(branch) = default_branch {
-            unsafe { set_env("INFRAHUB_DEFAULT_BRANCH", branch) };
-        }
-        let config = InfrahubConfig::load(Some("/nonexistent/path.toml")).unwrap();
-        let credential = fetch_credential(&config, "https://github.com/opsmill/repo.git");
-        clear_env();
-        assert_eq!(credential.unwrap(), ("myuser".into(), "mypass".into()));
-        server.join().unwrap()
-    }
-
-    #[test]
-    fn fetch_queries_main_branch_by_default() {
-        assert_eq!(fetch_request_line(None), "POST /graphql/main HTTP/1.1");
-    }
-
-    #[test]
-    fn fetch_queries_default_branch_from_env() {
-        assert_eq!(
-            fetch_request_line(Some("release/1.0 rc")),
-            "POST /graphql/release%2F1.0%20rc HTTP/1.1"
-        );
-    }
-
-    #[test]
-    fn fetch_queries_server_default_branch_when_branch_is_empty() {
-        assert_eq!(fetch_request_line(Some("")), "POST /graphql HTTP/1.1");
     }
 
     const HTTP_ADDRESS: &str = "http://infrahub:8000";
@@ -888,15 +686,11 @@ mod tests {
 
     /// Return the proxy of the agent for `address`, with only `vars` set.
     fn agent_proxy(address: &str, vars: &[(&str, &str)]) -> Option<ureq::Proxy> {
-        clear_env();
-        unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", address) };
-        for (name, value) in vars {
-            unsafe { set_env(name, value) };
-        }
-        let config = InfrahubConfig::load(Some("/nonexistent/path.toml")).unwrap();
-        let proxy = build_agent(&config).unwrap().config().proxy().cloned();
-        clear_env();
-        proxy
+        let mut all = vec![("INFRAHUB_INTERNAL_ADDRESS", address)];
+        all.extend_from_slice(vars);
+        set_env(&all);
+        let config = InfrahubConfig::load(NO_FILE).unwrap();
+        build_agent(&config).unwrap().config().proxy().cloned()
     }
 
     /// Check the proxy port of the agent for the `http://` and the `https://` address.
@@ -952,161 +746,213 @@ mod tests {
             ("INFRAHUB_PROXY", "http://proxy:3004"),
             ("NO_PROXY", "infrahub"),
         ];
-        assert!(
-            !agent_proxy(HTTP_ADDRESS, &vars)
-                .unwrap()
-                .is_no_proxy(&address)
-        );
+        let proxy = agent_proxy(HTTP_ADDRESS, &vars).unwrap();
+        assert!(!proxy.is_no_proxy(&address));
     }
 
-    fn mock_response(json: &str) -> graphql_client::Response<get_repo_credential::ResponseData> {
-        serde_json::from_str(json).unwrap()
+    fn password_credential(username: Value, password: Value) -> Value {
+        json!({
+            "__typename": "CorePasswordCredential",
+            "id": "cred-1",
+            "username": username,
+            "password": password,
+        })
+    }
+
+    /// A GraphQL response with one repository and its credential node.
+    fn repo_response(credential: Value) -> Value {
+        json!({"data": {"CoreGenericRepository": {"edges": [{"node": {
+            "__typename": "CoreRepository",
+            "id": "repo-1",
+            "credential": {"node": credential},
+        }}]}}})
+    }
+
+    fn success_response() -> Value {
+        repo_response(password_credential(
+            json!({"value": "myuser"}),
+            json!({"value": "mypass"}),
+        ))
     }
 
     #[test]
-    fn extract_credential_success() {
-        let resp = mock_response(SUCCESS_RESPONSE);
-        let (username, password) = extract_credential(resp).unwrap();
-        assert_eq!(username, "myuser");
-        assert_eq!(password, "mypass");
+    fn extract_credential_cases() {
+        let value = |v: &str| json!({ "value": v });
+        let credential = |u, p| repo_response(password_credential(u, p));
+        let mut partial = success_response();
+        partial["errors"] = json!([{ "message": "partial" }]);
+        let not_found = "Repository not found in the database.";
+        let no_username = "Failed to extract username from credentials.";
+
+        for (response, expected) in [
+            (success_response(), Ok(("myuser", "mypass"))),
+            (
+                json!({"data": {"CoreGenericRepository": {"edges": []}}}),
+                Err(not_found),
+            ),
+            (
+                json!({"data": {"CoreGenericRepository": {"edges": [{"node": null}]}}}),
+                Err(not_found),
+            ),
+            (
+                repo_response(Value::Null),
+                Err("Repository doesn't have credentials defined."),
+            ),
+            (credential(Value::Null, value("mypass")), Err(no_username)),
+            (
+                credential(json!({"value": null}), value("mypass")),
+                Err(no_username),
+            ),
+            (
+                credential(value("myuser"), Value::Null),
+                Err("Failed to extract password from credentials."),
+            ),
+            (json!({"data": null}), Err("No data in API response")),
+            (
+                json!({"data": null, "errors": [{"message": "first"}, {"message": "second"}]}),
+                Err("GraphQL error: first | second"),
+            ),
+            (partial, Err("GraphQL error: partial")),
+        ] {
+            let result = extract_credential(serde_json::from_value(response.clone()).unwrap());
+            let expected = expected
+                .map(|(u, p)| (u.to_string(), p.to_string()))
+                .map_err(String::from);
+            assert_eq!(result, expected, "{response}");
+        }
     }
 
-    #[test]
-    fn extract_credential_empty_edges() {
-        let resp = mock_response(
-            r#"{
-                "data": {
-                    "CoreGenericRepository": {
-                        "edges": []
+    /// Answer one request per body over plain HTTP. Return each request as the server got it.
+    fn serve(bodies: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                let mut content_length = 0;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    request.push_str(&line);
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("content-length")
+                    {
+                        content_length = value.trim().parse().unwrap();
                     }
                 }
-            }"#,
-        );
-        let err = extract_credential(resp).unwrap_err();
-        assert_eq!(err, "Repository not found in the database.");
+                let mut payload = vec![0; content_length];
+                reader.read_exact(&mut payload).unwrap();
+                request.push_str(&String::from_utf8(payload).unwrap());
+
+                let body = body.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                requests.push(request);
+            }
+            requests
+        });
+        (address, handle)
+    }
+
+    /// Fetch the credential from a test server with only `vars` set. Return the requests.
+    fn fetch_requests(vars: &[(&str, &str)], bodies: Vec<Value>) -> Vec<String> {
+        let (address, server) = serve(bodies);
+        // A "/" at the end of the address must not change the URLs.
+        let address = format!("{address}/");
+        let mut all = vec![("INFRAHUB_INTERNAL_ADDRESS", address.as_str())];
+        all.extend_from_slice(vars);
+        set_env(&all);
+        let config = InfrahubConfig::load(NO_FILE).unwrap();
+        let credential = fetch_credential(&config, "https://github.com/opsmill/repo.git");
+        assert_eq!(credential.unwrap(), ("myuser".into(), "mypass".into()));
+        server.join().unwrap()
+    }
+
+    fn request_line(request: &str) -> &str {
+        request.lines().next().unwrap()
     }
 
     #[test]
-    fn extract_credential_no_credential_node() {
-        let resp = mock_response(
-            r#"{
-                "data": {
-                    "CoreGenericRepository": {
-                        "edges": [{
-                            "node": {
-                                "__typename": "CoreRepository",
-                                "id": "repo-1",
-                                "credential": {
-                                    "node": null
-                                }
-                            }
-                        }]
-                    }
-                }
-            }"#,
-        );
-        let err = extract_credential(resp).unwrap_err();
-        assert_eq!(err, "Repository doesn't have credentials defined.");
-    }
-
-    #[test]
-    fn extract_credential_missing_username() {
-        let resp = mock_response(
-            r#"{
-                "data": {
-                    "CoreGenericRepository": {
-                        "edges": [{
-                            "node": {
-                                "__typename": "CoreRepository",
-                                "id": "repo-1",
-                                "credential": {
-                                    "node": {
-                                        "__typename": "CorePasswordCredential",
-                                        "id": "cred-1",
-                                        "username": null,
-                                        "password": { "value": "mypass" }
-                                    }
-                                }
-                            }
-                        }]
-                    }
-                }
-            }"#,
-        );
-        let err = extract_credential(resp).unwrap_err();
-        assert_eq!(err, "Failed to extract username from credentials.");
-    }
-
-    #[test]
-    fn extract_credential_no_data() {
-        let resp: graphql_client::Response<get_repo_credential::ResponseData> =
-            graphql_client::Response {
-                data: None,
-                errors: None,
-                extensions: None,
+    fn fetch_queries_the_default_branch() {
+        for (var, line) in [
+            (None, "POST /graphql/main HTTP/1.1"),
+            (
+                Some(("INFRAHUB_DEFAULT_BRANCH", "release/1.0 rc")),
+                "POST /graphql/release%2F1.0%20rc HTTP/1.1",
+            ),
+            // An empty branch queries the default branch of the server, as in the SDK.
+            (
+                Some(("INFRAHUB_DEFAULT_BRANCH", "")),
+                "POST /graphql HTTP/1.1",
+            ),
+            // A username without a password does not log in.
+            (
+                Some(("INFRAHUB_USERNAME", "admin")),
+                "POST /graphql/main HTTP/1.1",
+            ),
+        ] {
+            let requests = fetch_requests(var.as_slice(), vec![success_response()]);
+            let [query] = &requests[..] else {
+                panic!("{requests:?}")
             };
-        let err = extract_credential(resp).unwrap_err();
-        assert_eq!(err, "No data in API response");
-    }
-
-    #[test]
-    fn extract_credential_reports_graphql_errors() {
-        let without_data =
-            r#"{"data": null, "errors": [{"message": "first"}, {"message": "second"}]}"#;
-        let err = extract_credential(mock_response(without_data)).unwrap_err();
-        assert_eq!(err, "GraphQL error: first | second");
-
-        let mut with_data: serde_json::Value = serde_json::from_str(SUCCESS_RESPONSE).unwrap();
-        with_data["errors"] = serde_json::json!([{ "message": "partial" }]);
-        let err = extract_credential(serde_json::from_value(with_data).unwrap()).unwrap_err();
-        assert_eq!(err, "GraphQL error: partial");
-    }
-
-    fn test_config(
-        api_token: Option<&str>,
-        username: Option<&str>,
-        password: Option<&str>,
-    ) -> InfrahubConfig {
-        InfrahubConfig {
-            address: "http://test:8000".to_string(),
-            api_token: api_token.map(String::from),
-            username: username.map(String::from),
-            password: password.map(String::from),
-            timeout: 60,
-            proxy: None,
-            default_branch: "main".to_string(),
-            tls_insecure: false,
-            tls_ca_file: None,
+            assert_eq!(request_line(query), line);
+            assert!(!query.contains("\r\nx-infrahub-key:"), "{query}");
+            assert!(!query.contains("\r\nauthorization:"), "{query}");
         }
     }
 
     #[test]
-    fn resolve_auth_header_with_token() {
-        let config = test_config(Some("mytoken"), None, None);
-        let agent = build_agent(&config).unwrap();
-        let header = resolve_auth_header(&agent, &config).unwrap();
-        assert_eq!(
-            header,
-            Some(("X-INFRAHUB-KEY".to_string(), "mytoken".to_string()))
+    fn fetch_sends_the_token_without_login() {
+        // The token wins over the username and the password, so the helper does not log in.
+        let vars = [
+            ("INFRAHUB_API_TOKEN", "secret"),
+            ("INFRAHUB_USERNAME", "admin"),
+            ("INFRAHUB_PASSWORD", "pass"),
+        ];
+        let requests = fetch_requests(&vars, vec![success_response()]);
+        let [query] = &requests[..] else {
+            panic!("{requests:?}")
+        };
+        assert_eq!(request_line(query), "POST /graphql/main HTTP/1.1");
+        assert!(query.contains("\r\nx-infrahub-key: secret\r\n"), "{query}");
+        assert!(
+            query.contains("\r\nx-infrahub-tracker: infrahub-git-credential-helper\r\n"),
+            "{query}"
         );
     }
 
     #[test]
-    fn resolve_auth_header_with_no_credentials() {
-        let config = test_config(None, None, None);
-        let agent = build_agent(&config).unwrap();
-        let header = resolve_auth_header(&agent, &config).unwrap();
-        assert_eq!(header, None);
-    }
-
-    #[test]
-    fn resolve_auth_header_token_takes_priority() {
-        let config = test_config(Some("mytoken"), Some("admin"), Some("pass"));
-        let agent = build_agent(&config).unwrap();
-        let header = resolve_auth_header(&agent, &config).unwrap();
-        assert_eq!(
-            header,
-            Some(("X-INFRAHUB-KEY".to_string(), "mytoken".to_string()))
+    fn fetch_logs_in_with_username_and_password() {
+        let vars = [
+            ("INFRAHUB_USERNAME", "admin"),
+            ("INFRAHUB_PASSWORD", "pass"),
+        ];
+        let bodies = vec![json!({"access_token": "tok"}), success_response()];
+        let requests = fetch_requests(&vars, bodies);
+        let [login, query] = &requests[..] else {
+            panic!("{requests:?}")
+        };
+        assert_eq!(request_line(login), "POST /api/auth/login HTTP/1.1");
+        let (_, body) = login.split_once("\r\n\r\n").unwrap();
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body, json!({"username": "admin", "password": "pass"}));
+        assert!(!login.contains("x-infrahub-tracker"), "{login}");
+        assert_eq!(request_line(query), "POST /graphql/main HTTP/1.1");
+        assert!(
+            query.contains("\r\nauthorization: Bearer tok\r\n"),
+            "{query}"
         );
     }
 }

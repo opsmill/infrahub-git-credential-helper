@@ -38,16 +38,13 @@ enum Commands {
 /// Splits on ALL `=` signs and takes index 1 only.
 /// For `path=foo=bar`, this returns `"foo"` (not `"foo=bar"`).
 fn parse_helper_get_input(text: &str) -> Result<String, String> {
-    let mut protocol = None;
-    let mut host = None;
-    let mut path = None;
+    let (mut protocol, mut host, mut path) = (None, None, None);
 
     for line in text.lines() {
-        if !line.contains('=') {
+        let mut parts = line.split('=');
+        let (Some(key), Some(value)) = (parts.next(), parts.next()) else {
             continue;
-        }
-        let key = line.split('=').next().unwrap_or("");
-        let value = line.split('=').nth(1).unwrap_or("");
+        };
         match key {
             "protocol" => protocol = Some(value),
             "host" => host = Some(value),
@@ -56,69 +53,49 @@ fn parse_helper_get_input(text: &str) -> Result<String, String> {
         }
     }
 
-    if protocol.is_none() || host.is_none() {
+    let (Some(protocol), Some(host)) = (protocol, host) else {
         return Err("Input format not supported.".to_string());
-    }
-
-    if path.is_none() {
+    };
+    let Some(path) = path else {
         return Err(
             "Git usehttppath must be enabled to use this helper. You can activate it with\n    git config --global credential.usehttppath true\n    ".to_string(),
         );
-    }
+    };
 
-    Ok(format!(
-        "{}://{}/{}",
-        protocol.unwrap(),
-        host.unwrap(),
-        path.unwrap()
-    ))
+    Ok(format!("{protocol}://{host}/{path}"))
+}
+
+fn get(input_str: Option<String>, config_file: &str) -> Result<(String, String), String> {
+    let input = match input_str {
+        Some(s) => s,
+        None if io::stdin().is_terminal() => return Err("No input provided.".to_string()),
+        None => {
+            let mut buf = String::new();
+            io::stdin().read_to_string(&mut buf).unwrap_or_default();
+            buf.trim().to_string()
+        }
+    };
+
+    let location = parse_helper_get_input(&input)?;
+    let config = InfrahubConfig::load(config_file)?;
+    fetch_credential(&config, &location)
 }
 
 fn main() {
     let cli = Cli::parse();
+    // `store` and `erase` do nothing.
+    let Commands::Get { input_str } = cli.command else {
+        return;
+    };
 
-    match cli.command {
-        Commands::Store { .. } | Commands::Erase { .. } => process::exit(0),
-        Commands::Get { input_str } => {
-            let input = match input_str {
-                Some(s) => s,
-                None => {
-                    if io::stdin().is_terminal() {
-                        println!("No input provided.");
-                        process::exit(1);
-                    }
-                    let mut buf = String::new();
-                    io::stdin().read_to_string(&mut buf).unwrap_or_default();
-                    buf.trim().to_string()
-                }
-            };
-
-            let location = match parse_helper_get_input(&input) {
-                Ok(loc) => loc,
-                Err(msg) => {
-                    println!("{msg}");
-                    process::exit(1);
-                }
-            };
-
-            let config = match InfrahubConfig::load(Some(&cli.config_file)) {
-                Ok(c) => c,
-                Err(msg) => {
-                    println!("{msg}");
-                    process::exit(1);
-                }
-            };
-
-            match fetch_credential(&config, &location) {
-                Ok((username, password)) => {
-                    println!("username={username}");
-                    println!("password={password}");
-                }
-                Err(msg) => {
-                    println!("{msg}");
-                    process::exit(1);
-                }
-            }
+    match get(input_str, &cli.config_file) {
+        Ok((username, password)) => {
+            println!("username={username}");
+            println!("password={password}");
+        }
+        Err(msg) => {
+            println!("{msg}");
+            process::exit(1);
         }
     }
 }
@@ -128,70 +105,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_valid_input() {
-        let input = "protocol=https\nhost=github.com\npath=opsmill/repo.git";
-        assert_eq!(
-            parse_helper_get_input(input).unwrap(),
-            "https://github.com/opsmill/repo.git"
-        );
+    fn parse_helper_get_input_cases() {
+        let unsupported = Err("Input format not supported.");
+        for (input, expected) in [
+            (
+                "protocol=https\nhost=github.com\npath=opsmill/repo.git",
+                Ok("https://github.com/opsmill/repo.git"),
+            ),
+            // Python's `split("=")[1]` keeps only the text up to the next "=".
+            (
+                "protocol=https\nhost=example.com\npath=foo=bar",
+                Ok("https://example.com/foo"),
+            ),
+            (
+                "protocol=https\ngarbage\nhost=github.com\n\npath=repo.git",
+                Ok("https://github.com/repo.git"),
+            ),
+            ("host=github.com\npath=repo.git", unsupported),
+            ("protocol=https\npath=repo.git", unsupported),
+            ("", unsupported),
+        ] {
+            let result = parse_helper_get_input(input);
+            assert_eq!(
+                result.as_deref().map_err(String::as_str),
+                expected,
+                "{input:?}"
+            );
+        }
+
+        let err = parse_helper_get_input("protocol=https\nhost=github.com").unwrap_err();
+        assert!(err.contains("usehttppath"), "{err}");
     }
 
     #[test]
-    fn parse_missing_path() {
-        let input = "protocol=https\nhost=github.com";
-        let err = parse_helper_get_input(input).unwrap_err();
-        assert!(err.contains("usehttppath"));
-    }
-
-    #[test]
-    fn parse_missing_protocol() {
-        let input = "host=github.com\npath=repo.git";
-        let err = parse_helper_get_input(input).unwrap_err();
-        assert_eq!(err, "Input format not supported.");
-    }
-
-    #[test]
-    fn parse_missing_host() {
-        let input = "protocol=https\npath=repo.git";
-        let err = parse_helper_get_input(input).unwrap_err();
-        assert_eq!(err, "Input format not supported.");
-    }
-
-    #[test]
-    fn parse_equals_in_value_takes_index_1() {
-        let input = "protocol=https\nhost=example.com\npath=foo=bar";
-        let url = parse_helper_get_input(input).unwrap();
-        assert_eq!(url, "https://example.com/foo");
-    }
-
-    #[test]
-    fn parse_skips_lines_without_equals() {
-        let input = "protocol=https\ngarbage\nhost=github.com\n\npath=repo.git";
-        assert_eq!(
-            parse_helper_get_input(input).unwrap(),
-            "https://github.com/repo.git"
-        );
-    }
-
-    #[test]
-    fn parse_empty_input() {
-        let err = parse_helper_get_input("").unwrap_err();
-        assert_eq!(err, "Input format not supported.");
-    }
-
-    #[test]
-    fn config_file_before_subcommand() {
-        let cli =
-            Cli::try_parse_from(["infrahub-git-credential", "--config-file", "x.toml", "get"])
-                .unwrap();
-        assert_eq!(cli.config_file, "x.toml");
-    }
-
-    #[test]
-    fn config_file_after_subcommand() {
-        let cli =
-            Cli::try_parse_from(["infrahub-git-credential", "get", "--config-file", "x.toml"])
-                .unwrap();
-        assert_eq!(cli.config_file, "x.toml");
+    fn config_file_before_or_after_subcommand() {
+        for args in [
+            ["infrahub-git-credential", "--config-file", "x.toml", "get"],
+            ["infrahub-git-credential", "get", "--config-file", "x.toml"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(cli.config_file, "x.toml", "{args:?}");
+        }
     }
 }

@@ -18,16 +18,15 @@ WORKDIR /app
 
 # Cache dependency build layer
 COPY Cargo.toml Cargo.lock ./
-COPY schema/ schema/
-COPY src/graphql/ src/graphql/
 RUN mkdir -p src/bin && \
     echo "fn main() {}" > src/bin/infrahub-git-credential.rs && \
     echo "fn main() {}" > src/bin/infrahub-git-askpass.rs && \
     echo "" > src/lib.rs && \
     RUST_TARGET=$(cat /tmp/rust-target) && \
-    cargo build --release --target "$RUST_TARGET" || true
+    cargo build --release --target "$RUST_TARGET"
 
 # Build actual source
+COPY schema/ schema/
 COPY src/ src/
 RUN RUST_TARGET=$(cat /tmp/rust-target) && \
     touch src/lib.rs src/bin/infrahub-git-credential.rs src/bin/infrahub-git-askpass.rs && \

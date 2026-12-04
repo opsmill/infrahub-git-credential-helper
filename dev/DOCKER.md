@@ -4,8 +4,8 @@
 
 Two-stage musl build:
 
-1. **Dependency layer**: copies `Cargo.toml`, `Cargo.lock`, `schema/`, and `src/graphql/`, writes stub `src/` files, then runs `cargo build --release`. Because `graphql-client` needs the schema and query files at compile time, **they must be copied before the stub build** so the dependency cache layer can resolve them.
-2. **Source layer**: copies real `src/` and rebuilds just this crate.
+1. **Dependency layer**: copies `Cargo.toml` and `Cargo.lock`, writes stub `src/` files, then runs `cargo build --release`. The stub `src/lib.rs` is empty, so the `graphql-client` derive does not run and the build does not need the schema.
+2. **Source layer**: copies `schema/` and the real `src/`, then rebuilds just this crate. A schema update rebuilds only this layer.
 
 `TARGETARCH` selects between `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`. The final stage is `FROM scratch` — binaries are fully static (musl + rustls, no libc, no OpenSSL).
 

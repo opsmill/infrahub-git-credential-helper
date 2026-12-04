@@ -31,10 +31,12 @@ When the upstream schema changes, `cargo check` catches breakage at build time. 
 
 ## Config resolution
 
-`InfrahubConfig::load()` resolves in this order:
+`InfrahubConfig::load(config_path)` resolves in this order:
 
 1. Env vars (`INFRAHUB_INTERNAL_ADDRESS`, `INFRAHUB_API_TOKEN`, `INFRAHUB_USERNAME` / `INFRAHUB_PASSWORD`, `INFRAHUB_PROXY`, `INFRAHUB_HTTP_TLS_*`, `INFRAHUB_TLS_*`, `INFRAHUB_TIMEOUT`, `INFRAHUB_DEFAULT_BRANCH`)
-2. `[main].internal_address`, `[http]` and `[tls]` from a TOML file (path from `--config-file`, then `INFRAHUB_CONFIG`, default `infrahub.toml`)
+2. `[main].internal_address`, `[http]` and `[tls]` from the TOML file at `config_path`
+
+The binaries get `config_path` from clap: `--config-file`, then `INFRAHUB_CONFIG`, default `infrahub.toml`.
 
 Without `INFRAHUB_PROXY`, the helper selects the proxy from `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, like httpx. See `dev/COMPATIBILITY.md`.
 
@@ -50,4 +52,4 @@ Token auth takes priority when both are configured. The GraphQL request also sen
 
 ## Tests and env vars
 
-Many tests exercise `InfrahubConfig::load()` by setting and removing process env vars. `env::set_var` / `env::remove_var` are `unsafe` in Rust 2024 edition because concurrent access is UB, so tests must run with `--test-threads=1` (wired into `make test` and both CI workflows).
+Many tests exercise `InfrahubConfig::load()` by setting and removing process env vars. `env::set_var` / `env::remove_var` are `unsafe` in Rust 2024 edition because concurrent access is UB, so tests must run with `--test-threads=1` (wired into `make test` and both CI workflows). Each test that reads the env starts with `set_env`, which clears every variable in `ENV_VARS` (the variables that `InfrahubConfig::load()` reads) and then sets the test values, so the result does not depend on the shell or on the test order.
