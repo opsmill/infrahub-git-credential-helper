@@ -77,13 +77,14 @@ impl InfrahubConfig {
             .or_else(|| env::var("INFRAHUB_CONFIG").ok())
             .unwrap_or_else(|| "infrahub.toml".to_string());
         // Read the file even when the address comes from env: it can hold the TLS settings.
-        let file: TomlConfig = match fs::read_to_string(&config_path) {
-            Ok(content) => {
-                toml::from_str(&content).map_err(|e| format!("Failed to parse config file: {e}"))?
-            }
-            // Infrahub reads the file only when it exists, so other read errors must not give the defaults.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => TomlConfig::default(),
-            Err(e) => return Err(format!("Failed to read config file: {e}")),
+        // Infrahub reads the file only when `Path.exists()` is true.
+        let file: TomlConfig = if std::path::Path::new(&config_path).exists() {
+            let content = fs::read_to_string(&config_path)
+                .map_err(|e| format!("Failed to read config file {config_path}: {e}"))?;
+            toml::from_str(&content)
+                .map_err(|e| format!("Failed to parse config file {config_path}: {e}"))?
+        } else {
+            TomlConfig::default()
         };
 
         let address = env::var("INFRAHUB_INTERNAL_ADDRESS")
@@ -489,13 +490,23 @@ mod tests {
         let dir = temp_dir("unreadable");
         let not_utf8 = dir.join("not-utf8.toml");
         fs::write(&not_utf8, b"\xff\xfe").unwrap();
-        // Infrahub reads the file when it exists, so only a missing file gives the defaults.
+        // These paths exist, so Infrahub also fails to read them.
         for path in [&dir, &not_utf8] {
-            let err = InfrahubConfig::load(Some(path.to_str().unwrap()))
-                .err()
-                .unwrap();
-            assert!(err.starts_with("Failed to read config file: "), "{err}");
+            let path = path.to_str().unwrap();
+            let err = InfrahubConfig::load(Some(path)).err().unwrap();
+            assert!(
+                err.starts_with(&format!("Failed to read config file {path}: ")),
+                "{err}"
+            );
         }
+
+        // `Path.exists()` is false for a path through a file, so Infrahub uses the defaults.
+        unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000") };
+        let through_file = not_utf8.join("infrahub.toml");
+        let config = InfrahubConfig::load(Some(through_file.to_str().unwrap())).unwrap();
+        assert_eq!(config.address, "http://env:8000");
+
+        unsafe { remove_env("INFRAHUB_INTERNAL_ADDRESS") };
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -1040,7 +1051,6 @@ mod tests {
 
     #[test]
     fn extract_credential_reports_graphql_errors() {
-        // Infrahub sends execution errors with HTTP 200. The SDK raises them, also next to data.
         let without_data =
             r#"{"data": null, "errors": [{"message": "first"}, {"message": "second"}]}"#;
         let err = extract_credential(mock_response(without_data)).unwrap_err();

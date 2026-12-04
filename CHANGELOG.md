@@ -4,8 +4,8 @@
 
 ### Fixed
 
-- A config file that exists but cannot be read (a directory, no permission, not UTF-8) is an error, as in Infrahub. Before, the helper used the defaults. A missing file still gives the defaults.
-- GraphQL errors from Infrahub are shown as `GraphQL error: <message>`, like the SDK raises them. Before, the helper showed `No data in API response` and dropped the server message.
+- A config file that exists but cannot be read (a directory, no read permission on the file, not UTF-8) is an error, as in Infrahub. Before, the helper used the defaults. A missing file still gives the defaults. A path that cannot be checked counts as missing, like `Path.exists()` in Python 3.14. Examples: a path through a file, a symlink loop, or a parent directory without access. The read and parse errors of the config file now show its path.
+- If the response has GraphQL errors, the helper stops with `GraphQL error: <message>`, also when the response has data. Before, it showed `No data in API response`, or it returned the credential from the data. Errors with HTTP 401 or 403 still show `http status: <code>`.
 
 ## [0.3.4] - 2026-12-04
 
