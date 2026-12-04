@@ -64,7 +64,7 @@ impl InfrahubConfig {
         let api_token = env::var("INFRAHUB_API_TOKEN").ok();
         let username = env::var("INFRAHUB_USERNAME").ok();
         let password = env::var("INFRAHUB_PASSWORD").ok();
-        let proxy = env::var("INFRAHUB_PROXY").ok();
+        let proxy = setting("INFRAHUB_PROXY", None);
         let timeout = env::var("INFRAHUB_TIMEOUT")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -91,19 +91,16 @@ impl InfrahubConfig {
                 "No Infrahub server address configured. Set INFRAHUB_INTERNAL_ADDRESS or configure [main].internal_address in config file.",
             )?;
 
-        let http_insecure = setting(
-            "INFRAHUB_HTTP_TLS_INSECURE",
-            file.http.tls_insecure.map(|v| match v {
-                toml::Value::String(s) => s,
-                other => other.to_string(),
-            }),
-        )
-        .map(|v| {
-            parse_bool(&v).ok_or(format!(
-                "Invalid value '{v}' for INFRAHUB_HTTP_TLS_INSECURE or [http].tls_insecure: expected a boolean."
-            ))
-        })
-        .transpose()?;
+        let http_insecure = bool_setting(
+            setting(
+                "INFRAHUB_HTTP_TLS_INSECURE",
+                file.http.tls_insecure.map(|v| match v {
+                    toml::Value::String(s) => s,
+                    other => other.to_string(),
+                }),
+            ),
+            "INFRAHUB_HTTP_TLS_INSECURE or [http].tls_insecure",
+        )?;
         let ca_bundle = setting("INFRAHUB_HTTP_TLS_CA_BUNDLE", file.http.tls_ca_bundle)
             .or_else(|| setting("INFRAHUB_TLS_CA_BUNDLE", file.tls.ca_bundle));
 
@@ -113,10 +110,14 @@ impl InfrahubConfig {
             (false, ca_bundle)
         } else {
             // The SDK variables come last: Infrahub ignores them, but the README documents them.
-            let sdk_insecure = env::var("INFRAHUB_TLS_INSECURE")
-                .map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"))
-                .unwrap_or(false);
-            (sdk_insecure, env::var("INFRAHUB_TLS_CA_FILE").ok())
+            let sdk_insecure = bool_setting(
+                setting("INFRAHUB_TLS_INSECURE", None),
+                "INFRAHUB_TLS_INSECURE",
+            )?;
+            (
+                sdk_insecure == Some(true),
+                setting("INFRAHUB_TLS_CA_FILE", None),
+            )
         };
 
         Ok(Self {
@@ -148,6 +149,63 @@ fn parse_bool(value: &str) -> Option<bool> {
         "0" | "off" | "f" | "false" | "n" | "no" => Some(false),
         _ => None,
     }
+}
+
+/// Parse an optional boolean setting. `name` identifies the setting in the error.
+fn bool_setting(value: Option<String>, name: &str) -> Result<Option<bool>, String> {
+    value
+        .map(|v| {
+            parse_bool(&v).ok_or(format!(
+                "Invalid value '{v}' for {name}: expected a boolean."
+            ))
+        })
+        .transpose()
+}
+
+/// Read a proxy variable like Python's `getproxies`: the lowercase name wins, and an empty
+/// value counts as unset.
+fn proxy_env(lowercase_name: &str) -> Option<String> {
+    env::var(lowercase_name)
+        .or_else(|_| env::var(lowercase_name.to_uppercase()))
+        .ok()
+        .filter(|v| !v.is_empty())
+}
+
+/// Select the proxy like httpx: `INFRAHUB_PROXY` for every request, else the variable for
+/// the scheme of the address, else `ALL_PROXY`.
+fn select_proxy(config: &InfrahubConfig) -> Result<Option<ureq::Proxy>, String> {
+    let invalid = |e: ureq::Error| format!("Invalid proxy URL: {e}");
+    if let Some(url) = &config.proxy {
+        return ureq::Proxy::new(url).map(Some).map_err(invalid);
+    }
+
+    let scheme_var = if config.address.to_ascii_lowercase().starts_with("https://") {
+        "https_proxy"
+    } else {
+        "http_proxy"
+    };
+    let Some(url) = proxy_env(scheme_var).or_else(|| proxy_env("all_proxy")) else {
+        return Ok(None);
+    };
+    let proxy = ureq::Proxy::new(&url).map_err(invalid)?;
+    let Some(no_proxy) = proxy_env("no_proxy") else {
+        return Ok(Some(proxy));
+    };
+
+    // Only the proxy builder takes a NO_PROXY list, so copy the parsed proxy into one.
+    let mut builder = ureq::Proxy::builder(proxy.protocol())
+        .host(proxy.host())
+        .port(proxy.port());
+    if let Some(username) = proxy.username() {
+        builder = builder.username(username);
+    }
+    if let Some(password) = proxy.password() {
+        builder = builder.password(password);
+    }
+    for entry in no_proxy.split(',') {
+        builder = builder.no_proxy(entry.trim());
+    }
+    builder.build().map(Some).map_err(invalid)
 }
 
 /// Load the certificates of a CA setting, which holds a file path or the PEM text itself.
@@ -205,16 +263,13 @@ fn build_agent(config: &InfrahubConfig) -> Result<ureq::Agent, String> {
         tls_builder = tls_builder.root_certs(ureq::tls::RootCerts::PlatformVerifier);
     }
 
-    let mut config_builder = ureq::config::Config::builder()
+    // Always set the proxy: the default config takes the first proxy variable for every scheme.
+    Ok(ureq::config::Config::builder()
         .timeout_global(Some(Duration::from_secs(config.timeout)))
-        .tls_config(tls_builder.build());
-
-    if let Some(proxy_url) = &config.proxy {
-        let proxy = ureq::Proxy::new(proxy_url).map_err(|e| format!("Invalid proxy URL: {e}"))?;
-        config_builder = config_builder.proxy(Some(proxy));
-    }
-
-    Ok(config_builder.build().new_agent())
+        .tls_config(tls_builder.build())
+        .proxy(select_proxy(config)?)
+        .build()
+        .new_agent())
 }
 
 /// Authenticate with Infrahub and return the auth header (key, value).
@@ -438,6 +493,14 @@ mod tests {
         "INFRAHUB_TLS_CA_BUNDLE",
         "INFRAHUB_TLS_INSECURE",
         "INFRAHUB_TLS_CA_FILE",
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
     ];
 
     fn clear_env() {
@@ -566,49 +629,71 @@ mod tests {
         clear_env();
     }
 
+    const INSECURE_VARS: [&str; 2] = ["INFRAHUB_HTTP_TLS_INSECURE", "INFRAHUB_TLS_INSECURE"];
+
     #[test]
     fn tls_insecure_accepts_pydantic_booleans() {
-        clear_env();
-        for (value, expected) in [
-            ("true", true),
-            ("TRUE", true),
-            ("1", true),
-            ("yes", true),
-            ("On", true),
-            ("t", true),
-            ("Y", true),
-            ("false", false),
-            ("0", false),
-            ("no", false),
-            ("OFF", false),
-            ("f", false),
-            ("n", false),
-        ] {
-            unsafe { set_env("INFRAHUB_HTTP_TLS_INSECURE", value) };
-            let config = load_with_toml("pydantic-bool", "").unwrap();
-            assert_eq!(config.tls_insecure, expected, "value {value:?}");
+        for name in INSECURE_VARS {
+            clear_env();
+            for (value, expected) in [
+                ("true", true),
+                ("TRUE", true),
+                ("1", true),
+                ("yes", true),
+                ("On", true),
+                ("t", true),
+                ("Y", true),
+                ("false", false),
+                ("0", false),
+                ("no", false),
+                ("OFF", false),
+                ("f", false),
+                ("n", false),
+            ] {
+                unsafe { set_env(name, value) };
+                let config = load_with_toml("pydantic-bool", "").unwrap();
+                assert_eq!(config.tls_insecure, expected, "{name}={value:?}");
+            }
         }
         clear_env();
     }
 
     #[test]
     fn tls_insecure_rejects_invalid_boolean() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_HTTP_TLS_INSECURE", "maybe") };
-        let err = load_with_toml("invalid-bool", "").err().unwrap();
-        assert!(err.contains("INFRAHUB_HTTP_TLS_INSECURE"), "{err}");
+        for name in INSECURE_VARS {
+            clear_env();
+            unsafe { set_env(name, "maybe") };
+            let err = load_with_toml("invalid-bool", "").err().unwrap();
+            assert!(err.contains(&format!("for {name}")), "{err}");
+        }
         clear_env();
     }
 
     #[test]
-    fn tls_blank_ca_bundle_counts_as_unset() {
-        clear_env();
-        unsafe { set_env("INFRAHUB_TLS_CA_BUNDLE", "  ") };
-        let config = load_with_toml("blank-ca", "[tls]\nca_bundle = \"/ca/toml.pem\"\n").unwrap();
-        assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/toml.pem"));
+    fn tls_blank_values_count_as_unset() {
+        for blank in ["", "  "] {
+            clear_env();
+            unsafe { set_env("INFRAHUB_TLS_CA_BUNDLE", blank) };
+            let config =
+                load_with_toml("blank-ca", "[tls]\nca_bundle = \"/ca/toml.pem\"\n").unwrap();
+            assert_eq!(config.tls_ca_file.as_deref(), Some("/ca/toml.pem"));
 
-        let config = load_with_toml("blank-ca-only", "").unwrap();
-        assert_eq!(config.tls_ca_file, None);
+            // With every TLS variable blank, the system store applies.
+            unsafe {
+                set_env("INFRAHUB_TLS_CA_FILE", blank);
+                set_env("INFRAHUB_TLS_INSECURE", blank);
+            }
+            let config = load_with_toml("blank-all", "").unwrap();
+            assert!(!config.tls_insecure, "{blank:?}");
+            assert!(matches!(
+                build_agent(&config)
+                    .unwrap()
+                    .config()
+                    .tls_config()
+                    .root_certs(),
+                ureq::tls::RootCerts::PlatformVerifier
+            ));
+        }
         clear_env();
     }
 
@@ -762,6 +847,82 @@ mod tests {
     #[test]
     fn fetch_queries_server_default_branch_when_branch_is_empty() {
         assert_eq!(fetch_request_line(Some("")), "POST /graphql HTTP/1.1");
+    }
+
+    const HTTP_ADDRESS: &str = "http://infrahub:8000";
+    const HTTPS_ADDRESS: &str = "https://infrahub:8443";
+
+    /// Return the proxy of the agent for `address`, with only `vars` set.
+    fn agent_proxy(address: &str, vars: &[(&str, &str)]) -> Option<ureq::Proxy> {
+        clear_env();
+        unsafe { set_env("INFRAHUB_INTERNAL_ADDRESS", address) };
+        for (name, value) in vars {
+            unsafe { set_env(name, value) };
+        }
+        let config = InfrahubConfig::load(Some("/nonexistent/path.toml")).unwrap();
+        let proxy = build_agent(&config).unwrap().config().proxy().cloned();
+        clear_env();
+        proxy
+    }
+
+    /// Check the proxy port of the agent for the `http://` and the `https://` address.
+    fn assert_proxy_ports(vars: &[(&str, &str)], http: Option<u16>, https: Option<u16>) {
+        let port = |address| agent_proxy(address, vars).map(|p| p.port());
+        let ports = (port(HTTP_ADDRESS), port(HTTPS_ADDRESS));
+        assert_eq!(ports, (http, https), "{vars:?}");
+    }
+
+    #[test]
+    fn proxy_selection_follows_httpx() {
+        assert_proxy_ports(&[("HTTPS_PROXY", "proxy:3001")], None, Some(3001));
+        assert_proxy_ports(&[("HTTP_PROXY", "proxy:3002")], Some(3002), None);
+        assert_proxy_ports(&[("ALL_PROXY", "proxy:3003")], Some(3003), Some(3003));
+
+        let vars = [("ALL_PROXY", "proxy:3003"), ("HTTPS_PROXY", "proxy:3001")];
+        assert_proxy_ports(&vars, Some(3003), Some(3001));
+
+        let vars = [
+            ("INFRAHUB_PROXY", "http://proxy:3004"),
+            ("HTTP_PROXY", "proxy:3002"),
+            ("HTTPS_PROXY", "proxy:3001"),
+        ];
+        assert_proxy_ports(&vars, Some(3004), Some(3004));
+
+        let vars = [("INFRAHUB_PROXY", ""), ("HTTP_PROXY", "proxy:3002")];
+        assert_proxy_ports(&vars, Some(3002), None);
+
+        let vars = [("HTTPS_PROXY", "proxy:3001"), ("https_proxy", "proxy:3005")];
+        assert_proxy_ports(&vars, None, Some(3005));
+
+        // An empty lowercase value turns off the uppercase one, as in `getproxies`.
+        let vars = [("HTTPS_PROXY", "proxy:3001"), ("https_proxy", "")];
+        assert_proxy_ports(&vars, None, None);
+    }
+
+    #[test]
+    fn proxy_no_proxy_applies_only_to_env_proxies() {
+        let address: ureq::http::Uri = HTTP_ADDRESS.parse().unwrap();
+        let vars = [
+            ("HTTP_PROXY", "http://user:p%40ss@proxy:3002"),
+            ("no_proxy", "localhost, infrahub"),
+        ];
+        let proxy = agent_proxy(HTTP_ADDRESS, &vars).unwrap();
+        assert_eq!(proxy.port(), 3002);
+        assert_eq!(proxy.username(), Some("user"));
+        assert_eq!(proxy.password(), Some("p@ss"));
+        assert!(proxy.is_no_proxy(&address));
+        assert!(!proxy.is_no_proxy(&"http://other:8000".parse().unwrap()));
+
+        // httpx does not apply NO_PROXY to an explicit proxy.
+        let vars = [
+            ("INFRAHUB_PROXY", "http://proxy:3004"),
+            ("NO_PROXY", "infrahub"),
+        ];
+        assert!(
+            !agent_proxy(HTTP_ADDRESS, &vars)
+                .unwrap()
+                .is_no_proxy(&address)
+        );
     }
 
     fn mock_response(json: &str) -> graphql_client::Response<get_repo_credential::ResponseData> {

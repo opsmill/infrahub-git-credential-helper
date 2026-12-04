@@ -35,7 +35,8 @@ When the upstream schema changes, `cargo check` catches breakage at build time. 
 
 1. Env vars (`INFRAHUB_INTERNAL_ADDRESS`, `INFRAHUB_API_TOKEN`, `INFRAHUB_USERNAME` / `INFRAHUB_PASSWORD`, `INFRAHUB_PROXY`, `INFRAHUB_HTTP_TLS_*`, `INFRAHUB_TLS_*`, `INFRAHUB_TIMEOUT`, `INFRAHUB_DEFAULT_BRANCH`)
 2. `[main].internal_address`, `[http]` and `[tls]` from a TOML file (path from `--config-file`, then `INFRAHUB_CONFIG`, default `infrahub.toml`)
-3. `INFRAHUB_ADDRESS` (SDK-compatible fallback)
+
+Without `INFRAHUB_PROXY`, the helper selects the proxy from `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY`, like httpx. See `dev/COMPATIBILITY.md`.
 
 ## Authentication
 
