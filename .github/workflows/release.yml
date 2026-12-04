@@ -13,7 +13,6 @@ jobs:
     outputs:
       version: ${{ steps.release.outputs.version }}
       major_minor_version: ${{ steps.release.outputs.major_minor_version }}
-      is_prerelease: ${{ steps.release.outputs.is_prerelease }}
       latest_tag: ${{ steps.release.outputs.latest_tag }}
     steps:
       - name: Checkout
@@ -25,12 +24,9 @@ jobs:
           version=$(grep '^version' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
           major=$(echo "$version" | cut -d. -f1)
           minor=$(echo "$version" | cut -d. -f2)
-          patch=$(echo "$version" | cut -d. -f3 | cut -d- -f1)
-          prerelease=$(echo "$version" | grep -c '-' || true)
 
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "major_minor_version=$major.$minor" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
           latest_tag=$(curl -sL \
             -H "Accept: application/vnd.github+json" \

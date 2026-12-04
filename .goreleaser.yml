@@ -15,7 +15,7 @@ builds:
       - --release
       - --bin
       - infrahub-git-credential
-    targets:
+    targets: &targets
       - x86_64-unknown-linux-musl
       - aarch64-unknown-linux-musl
       - x86_64-apple-darwin
@@ -29,11 +29,7 @@ builds:
       - --release
       - --bin
       - infrahub-git-askpass
-    targets:
-      - x86_64-unknown-linux-musl
-      - aarch64-unknown-linux-musl
-      - x86_64-apple-darwin
-      - aarch64-apple-darwin
+    targets: *targets
 
 archives:
   - formats:

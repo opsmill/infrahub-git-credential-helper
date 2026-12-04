@@ -27,7 +27,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DOCKERFILE: "Dockerfile"
   REGISTRY_IMAGE: ${{ vars.HARBOR_HOST }}/${{ github.repository }}
 
 jobs:
@@ -63,7 +62,6 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ${{ env.DOCKERFILE }}
           provenance: false
           platforms: ${{ matrix.platform }}
           labels: ${{ inputs.labels }}
