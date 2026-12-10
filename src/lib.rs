@@ -1054,7 +1054,12 @@ mod tests {
 
     #[test]
     fn fetch_retries_http_429() {
-        let requests = fetch_requests(&[], vec![rate_limited(), ok(success_response())]);
+        // 2 seconds, because a helper that ignores `Retry-After` waits 1 second.
+        let wait_two = ("429 Too Many Requests", "Retry-After: 2\r\n", json!({}));
+        let start = std::time::Instant::now();
+        let requests = fetch_requests(&[], vec![wait_two, ok(success_response())]);
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
         let lines: Vec<&str> = requests.iter().map(|r| request_line(r)).collect();
         assert_eq!(lines, ["POST /graphql/main HTTP/1.1"; 2]);
 
