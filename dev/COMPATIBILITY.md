@@ -106,7 +106,7 @@ Some proxies refuse `CONNECT` to ports other than 443, for example Squid with it
 
 Without `INFRAHUB_CONFIG` or `--config-file`, the helper reads `infrahub.toml` from the current folder, as the Python helper does. Git starts the helper inside the clone of the repository, so a person who can push an `infrahub.toml` to a synced branch can set `[http].tls_insecure`, `[http].tls_ca_bundle` and `[tls].ca_bundle` when their env vars are unset. With an `https://` address and a way to intercept the traffic, that person can get the API token. In the Python helper, the file also wins over env, so it can also change `internal_address`.
 
-Set an absolute `INFRAHUB_CONFIG` in the environment of the Infrahub worker, so the git processes and the helper inherit it. The file does not have to exist: without it, the helper uses the env vars and the defaults.
+Set `INFRAHUB_CONFIG` in the environment of the Infrahub worker to the absolute path of the file that the worker reads. The git processes and the helper inherit it. Infrahub also reads this variable for its own settings (`ConfiguredSettings.initialize` in `backend/infrahub/config.py`), so do not set it to a different file. With a different file, the worker reads that file and not its own. If that file does not exist, Infrahub uses its defaults and shows no error. If the worker has no config file, the path can be a file that does not exist: the helper then uses the env vars and the defaults.
 
 ## Default branch
 

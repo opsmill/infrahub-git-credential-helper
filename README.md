@@ -39,7 +39,7 @@ Configuration is resolved in the following order:
 | Skip TLS verification (SDK, fallback) | `INFRAHUB_TLS_INSECURE` | - | `false` |
 | Custom CA certificate (SDK, fallback) | `INFRAHUB_TLS_CA_FILE` | - | None |
 
-Set `INFRAHUB_CONFIG` to an absolute path in the environment of the Infrahub worker. Without it, the helper reads `infrahub.toml` from the repository clone that git runs it in. See `dev/COMPATIBILITY.md`.
+Set `INFRAHUB_CONFIG` in the environment of the Infrahub worker to the absolute path of the file that the worker reads. Without it, the helper reads `infrahub.toml` from the repository clone that git runs it in. Infrahub also reads `INFRAHUB_CONFIG`: see `dev/COMPATIBILITY.md` before you set it.
 
 TLS verification uses the first rule that applies:
 
