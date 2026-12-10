@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- `INFRAHUB_PRIORITY` sets the `X-Priority` header of the query, as in the SDK. The value is `high`, `medium` or `low`, in any case. A blank value counts as unset. Other values stop the helper with `Invalid value '<value>' for INFRAHUB_PRIORITY: expected high, medium or low.`
+
 ### Changed
 
+- The default of `INFRAHUB_TIMEOUT` is 60 seconds, as in the SDK. Before, it was 30 seconds. The connect stops after 10 seconds, or after `INFRAHUB_TIMEOUT` if it is shorter, as in the SDK.
 - If Infrahub answers HTTP 429, the helper sends the login or the query again, up to 10 times, as the SDK does. Before each retry, it waits for the `Retry-After` seconds (1 second without a number, 60 at most) and prints `Rate limited (HTTP 429) on <url>, retry <n> in <seconds>s` to stderr. Before, it stopped at once with `http status: 429`.
 
 ### Fixed
