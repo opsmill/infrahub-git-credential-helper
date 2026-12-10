@@ -590,7 +590,12 @@ mod tests {
 
     #[test]
     fn config_priority_like_the_sdk() {
-        for (value, expected) in [("High", Some("high")), ("  ", None)] {
+        for (value, expected) in [
+            ("High", Some("high")),
+            ("Medium", Some("medium")),
+            ("LOW", Some("low")),
+            ("  ", None),
+        ] {
             let config = load_config(&[("INFRAHUB_PRIORITY", value)], TOML_ADDRESS).unwrap();
             assert_eq!(config.priority.as_deref(), expected, "{value:?}");
         }
