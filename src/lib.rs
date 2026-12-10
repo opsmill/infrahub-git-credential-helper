@@ -652,6 +652,7 @@ mod tests {
         for name in ["INFRAHUB_HTTP_TLS_INSECURE", "INFRAHUB_TLS_INSECURE"] {
             let err = load_config(&[(name, "maybe")], TOML_ADDRESS).err().unwrap();
             assert!(err.contains(&format!("for {name}")), "{err}");
+            assert_tls(&[(name, "false")], "", Tls::System);
         }
         // In TOML, the value can also be a string or an integer.
         assert_tls(&[], "[http]\ntls_insecure = \"yes\"\n", Tls::Insecure);
