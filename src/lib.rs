@@ -130,14 +130,14 @@ impl InfrahubConfig {
             }
         };
 
-        // Not `setting`: the SDK skips an empty value, but accepts a password made of spaces.
-        let non_empty = |name| env::var(name).ok().filter(|v| !v.is_empty());
-
         Ok(Self {
             address,
-            api_token: non_empty("INFRAHUB_API_TOKEN"),
-            username: non_empty("INFRAHUB_USERNAME"),
-            password: non_empty("INFRAHUB_PASSWORD"),
+            // The SDK skips only an empty token, not one made of spaces.
+            api_token: env::var("INFRAHUB_API_TOKEN")
+                .ok()
+                .filter(|v| !v.is_empty()),
+            username: env::var("INFRAHUB_USERNAME").ok(),
+            password: env::var("INFRAHUB_PASSWORD").ok(),
             timeout: env::var("INFRAHUB_TIMEOUT")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -276,9 +276,16 @@ fn build_proxy(config: &InfrahubConfig) -> Result<Option<ureq::Proxy>, String> {
     builder.build().map(Some).map_err(invalid)
 }
 
+/// The wait before a retry: `Retry-After` in whole seconds, at most 60, else 1 second.
+fn retry_wait(retry_after: Option<&str>) -> Duration {
+    let seconds = retry_after.and_then(|v| v.parse::<u64>().ok()).unwrap_or(1);
+    Duration::from_secs(seconds.min(60))
+}
+
 /// Send the request from `send`, and send it again after an HTTP 429, as the SDK does.
-/// Infrahub answers 429 with `Retry-After` when it is busy.
+/// Return `http status: <code>` for any other 4xx or 5xx status: the agent does not check it.
 fn send_with_retry(
+    url: &str,
     send: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
     let mut retries = 0;
@@ -286,14 +293,15 @@ fn send_with_retry(
         let resp = send().map_err(|e| e.to_string())?;
         let status = resp.status();
         if status == ureq::http::StatusCode::TOO_MANY_REQUESTS && retries < 10 {
-            let seconds = resp
-                .headers()
-                .get(ureq::http::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .unwrap_or(1);
-            std::thread::sleep(Duration::from_secs(seconds.min(60)));
             retries += 1;
+            let retry_after = resp.headers().get(ureq::http::header::RETRY_AFTER);
+            let wait = retry_wait(retry_after.and_then(|v| v.to_str().ok()));
+            // The SDK logs the same line to stderr. Git reads only stdout.
+            eprintln!(
+                "Rate limited (HTTP 429) on {url}, retry {retries} in {:.2}s",
+                wait.as_secs_f64()
+            );
+            std::thread::sleep(wait);
         } else if status.is_client_error() || status.is_server_error() {
             return Err(format!("http status: {}", status.as_u16()));
         } else {
@@ -314,7 +322,7 @@ fn resolve_auth_header(
     if let (Some(username), Some(password)) = (&config.username, &config.password) {
         let url = format!("{}/api/auth/login", config.address.trim_end_matches('/'));
         let body = serde_json::json!({ "username": username, "password": password });
-        let mut resp = send_with_retry(|| {
+        let mut resp = send_with_retry(&url, || {
             agent
                 .post(&url)
                 .header("Content-Type", "application/json")
@@ -348,7 +356,7 @@ pub fn fetch_credential(
     };
     let request_body = GetRepoCredential::build_query(variables);
 
-    let mut resp = send_with_retry(|| {
+    let mut resp = send_with_retry(&url, || {
         let mut req = agent
             .post(&url)
             .header("Content-Type", "application/json")
@@ -521,15 +529,18 @@ mod tests {
             assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 30);
         }
 
+        // Only an empty token counts as unset. An empty username or password makes the login fail.
         let vars = [
             ("INFRAHUB_API_TOKEN", ""),
             ("INFRAHUB_USERNAME", ""),
-            ("INFRAHUB_PASSWORD", "  "),
+            ("INFRAHUB_PASSWORD", ""),
         ];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
         assert_eq!(config.api_token, None);
-        assert_eq!(config.username, None);
-        assert_eq!(config.password.as_deref(), Some("  "));
+        assert_eq!(config.username.as_deref(), Some(""));
+        assert_eq!(config.password.as_deref(), Some(""));
+        let config = load_config(&[("INFRAHUB_API_TOKEN", "  ")], TOML_ADDRESS).unwrap();
+        assert_eq!(config.api_token.as_deref(), Some("  "));
     }
 
     #[test]
@@ -1064,12 +1075,26 @@ mod tests {
     }
 
     #[test]
+    fn retry_wait_reads_retry_after() {
+        for (retry_after, seconds) in [
+            (None, 1),
+            (Some("5"), 5),
+            (Some("120"), 60),
+            (Some("soon"), 1),
+        ] {
+            let wait = retry_wait(retry_after);
+            assert_eq!(wait, Duration::from_secs(seconds), "{retry_after:?}");
+        }
+    }
+
+    #[test]
     fn fetch_http_errors() {
         let denied = (
             "401 Unauthorized",
             "",
             json!({"errors": [{"message": "denied"}]}),
         );
+        let unavailable = ("503 Service Unavailable", "", json!({}));
         let login = [
             ("INFRAHUB_USERNAME", "admin"),
             ("INFRAHUB_PASSWORD", "pass"),
@@ -1078,6 +1103,7 @@ mod tests {
         for (vars, replies, error, count) in [
             (&[][..], vec![rate_limited(); 11], "http status: 429", 11),
             (&[][..], vec![denied.clone()], "http status: 401", 1),
+            (&[][..], vec![unavailable], "http status: 503", 1),
             (
                 &login[..],
                 vec![denied],
