@@ -257,6 +257,8 @@ fn build_agent(config: &InfrahubConfig) -> Result<ureq::Agent, String> {
     Ok(ureq::config::Config::builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(config.timeout)))
+        // The SDK stops the connect after 10 seconds, so a host that does not answer fails early.
+        .timeout_connect(Some(Duration::from_secs(config.timeout.min(10))))
         .tls_config(tls.build())
         .proxy(build_proxy(config)?)
         .build()
@@ -526,14 +528,17 @@ mod tests {
     fn config_values_from_env() {
         let config = load_config(&[("INFRAHUB_TIMEOUT", "5")], TOML_ADDRESS).unwrap();
         let agent = build_agent(&config).unwrap();
-        assert_eq!(
-            agent.config().timeouts().global,
-            Some(Duration::from_secs(5))
-        );
+        let five = Some(Duration::from_secs(5));
+        assert_eq!(agent.config().timeouts().global, five);
+        assert_eq!(agent.config().timeouts().connect, five);
 
         // A missing or invalid timeout gives the default.
         for vars in [&[][..], &[("INFRAHUB_TIMEOUT", "soon")]] {
-            assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 60);
+            let config = load_config(vars, TOML_ADDRESS).unwrap();
+            assert_eq!(config.timeout, 60);
+            let agent = build_agent(&config).unwrap();
+            let ten = Some(Duration::from_secs(10));
+            assert_eq!(agent.config().timeouts().connect, ten);
         }
 
         // An empty username or password makes the login fail. A token of spaces stays.

@@ -114,7 +114,7 @@ The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `mai
 
 ## Timeout
 
-`INFRAHUB_TIMEOUT` has the default of the SDK, 60 seconds. The SDK applies it to each phase of a request (read, write and the wait for a free connection), and connects with `INFRAHUB_CONNECT_TIMEOUT` (default 10 seconds, at most `INFRAHUB_TIMEOUT`). The helper applies `INFRAHUB_TIMEOUT` to the whole request, from the connect to the end of the response, and does not read `INFRAHUB_CONNECT_TIMEOUT`.
+`INFRAHUB_TIMEOUT` has the default of the SDK, 60 seconds. The SDK applies it to each phase of a request (read, write and the wait for a free connection), and connects with `INFRAHUB_CONNECT_TIMEOUT` (default 10 seconds, at most `INFRAHUB_TIMEOUT`). The helper applies `INFRAHUB_TIMEOUT` to the whole request, from the connect to the end of the response. It also stops the connect after 10 seconds, or after `INFRAHUB_TIMEOUT` if it is shorter, as the SDK does with its default. The connect includes TCP, the proxy and the TLS handshake. Known difference: the helper does not read `INFRAHUB_CONNECT_TIMEOUT`.
 
 ## Errors from the config file and from GraphQL
 
