@@ -56,6 +56,8 @@ pub struct InfrahubConfig {
     password: Option<String>,
     timeout: u64,
     default_branch: String,
+    /// The `X-Priority` header of the query: `high`, `medium` or `low`.
+    priority: Option<String>,
     tls: Tls,
     proxy: Option<String>,
     /// The NO_PROXY list. It applies only to a proxy from the proxy variables, as in httpx.
@@ -130,6 +132,16 @@ impl InfrahubConfig {
             }
         };
 
+        // The SDK accepts these values in any case, and sends them in lowercase.
+        let priority = setting("INFRAHUB_PRIORITY", None)
+            .map(|v| match v.to_lowercase().as_str() {
+                p @ ("high" | "medium" | "low") => Ok(p.to_string()),
+                _ => Err(format!(
+                    "Invalid value '{v}' for INFRAHUB_PRIORITY: expected high, medium or low."
+                )),
+            })
+            .transpose()?;
+
         Ok(Self {
             address,
             // The SDK skips only an empty token, not one made of spaces.
@@ -144,6 +156,7 @@ impl InfrahubConfig {
                 .unwrap_or(60),
             default_branch: env::var("INFRAHUB_DEFAULT_BRANCH")
                 .unwrap_or_else(|_| "main".to_string()),
+            priority,
             tls,
             proxy,
             no_proxy,
@@ -364,6 +377,10 @@ pub fn fetch_credential(
         if let Some((name, value)) = &auth_header {
             req = req.header(*name, value);
         }
+        // Only the query: the SDK sends the login with its own headers.
+        if let Some(priority) = &config.priority {
+            req = req.header("X-Priority", priority);
+        }
         req.send_json(&request_body)
     })?;
     let response_body: graphql_client::Response<get_repo_credential::ResponseData> =
@@ -426,6 +443,7 @@ mod tests {
         "INFRAHUB_PROXY",
         "INFRAHUB_TIMEOUT",
         "INFRAHUB_DEFAULT_BRANCH",
+        "INFRAHUB_PRIORITY",
         "INFRAHUB_HTTP_TLS_INSECURE",
         "INFRAHUB_HTTP_TLS_CA_BUNDLE",
         "INFRAHUB_TLS_CA_BUNDLE",
@@ -479,6 +497,7 @@ mod tests {
             password: None,
             timeout: 60,
             default_branch: "main".to_string(),
+            priority: None,
             tls: Tls::System,
             proxy: None,
             no_proxy: None,
@@ -578,6 +597,26 @@ mod tests {
     fn assert_tls(vars: &[(&str, &str)], toml: &str, expected: Tls) {
         let config = load_config(vars, &format!("{TOML_ADDRESS}{toml}")).unwrap();
         assert_eq!(config.tls, expected, "{vars:?} {toml:?}");
+    }
+
+    #[test]
+    fn config_priority_like_the_sdk() {
+        for (value, expected) in [
+            ("High", Some("high")),
+            ("LOW", Some("low")),
+            ("", None),
+            ("  ", None),
+        ] {
+            let config = load_config(&[("INFRAHUB_PRIORITY", value)], TOML_ADDRESS).unwrap();
+            assert_eq!(config.priority.as_deref(), expected, "{value:?}");
+        }
+        for value in ["urgent", " high"] {
+            let err = load_config(&[("INFRAHUB_PRIORITY", value)], TOML_ADDRESS).err();
+            let expected = format!(
+                "Invalid value '{value}' for INFRAHUB_PRIORITY: expected high, medium or low."
+            );
+            assert_eq!(err, Some(expected));
+        }
     }
 
     #[test]
@@ -986,7 +1025,24 @@ mod tests {
             assert_eq!(request_line(query), line);
             assert!(!query.contains("\r\nx-infrahub-key:"), "{query}");
             assert!(!query.contains("\r\nauthorization:"), "{query}");
+            assert!(!query.contains("\r\nx-priority:"), "{query}");
         }
+    }
+
+    #[test]
+    fn fetch_sends_the_priority_only_on_the_query() {
+        let vars = [
+            ("INFRAHUB_PRIORITY", "High"),
+            ("INFRAHUB_USERNAME", "admin"),
+            ("INFRAHUB_PASSWORD", "pass"),
+        ];
+        let replies = vec![ok(json!({"access_token": "tok"})), ok(success_response())];
+        let requests = fetch_requests(&vars, replies);
+        let [login, query] = &requests[..] else {
+            panic!("{requests:?}")
+        };
+        assert!(!login.contains("\r\nx-priority:"), "{login}");
+        assert!(query.contains("\r\nx-priority: high\r\n"), "{query}");
     }
 
     #[test]

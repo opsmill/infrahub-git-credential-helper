@@ -32,6 +32,7 @@ Configuration is resolved in the following order:
 | Timeout (seconds) | `INFRAHUB_TIMEOUT` | - | `60` |
 | Proxy | `INFRAHUB_PROXY` | - | None |
 | Default branch | `INFRAHUB_DEFAULT_BRANCH` | - | `main` |
+| Request priority (`high`, `medium` or `low`) | `INFRAHUB_PRIORITY` | - | None |
 | Skip TLS verification | `INFRAHUB_HTTP_TLS_INSECURE` | `[http].tls_insecure` | `false` |
 | CA bundle (file path or PEM text) | `INFRAHUB_HTTP_TLS_CA_BUNDLE` | `[http].tls_ca_bundle` | None |
 | Global CA bundle (file path or PEM text) | `INFRAHUB_TLS_CA_BUNDLE` | `[tls].ca_bundle` | None |
