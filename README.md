@@ -29,7 +29,7 @@ Configuration is resolved in the following order:
 | Config file path | `INFRAHUB_CONFIG` | - | `infrahub.toml` |
 | Username | `INFRAHUB_USERNAME` | - | None |
 | Password | `INFRAHUB_PASSWORD` | - | None |
-| Timeout (seconds) | `INFRAHUB_TIMEOUT` | - | `30` |
+| Timeout (seconds) | `INFRAHUB_TIMEOUT` | - | `60` |
 | Proxy | `INFRAHUB_PROXY` | - | None |
 | Default branch | `INFRAHUB_DEFAULT_BRANCH` | - | `main` |
 | Skip TLS verification | `INFRAHUB_HTTP_TLS_INSECURE` | `[http].tls_insecure` | `false` |

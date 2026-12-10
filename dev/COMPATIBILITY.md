@@ -102,6 +102,10 @@ Some proxies refuse `CONNECT` to ports other than 443, for example Squid with it
 
 The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `main`). It encodes the branch name like the SDK, which uses Python's `quote(branch, safe="")`. An empty value sends the query to `/graphql`, as the SDK does. The helper does not support `INFRAHUB_DEFAULT_BRANCH_FROM_GIT`.
 
+## Timeout
+
+`INFRAHUB_TIMEOUT` has the default of the SDK, 60 seconds. The SDK applies it to each phase of a request (read, write and the wait for a free connection), and connects with `INFRAHUB_CONNECT_TIMEOUT` (default 10 seconds, at most `INFRAHUB_TIMEOUT`). The helper applies `INFRAHUB_TIMEOUT` to the whole request, from the connect to the end of the response, and does not read `INFRAHUB_CONNECT_TIMEOUT`.
+
 ## Errors from the config file and from GraphQL
 
 - **Config file.** Infrahub reads the file only when `Path.exists()` is true (`load` in `backend/infrahub/config.py`). In Python 3.14, `Path.exists()` is false for a path that cannot be checked, for example a path through a file, a symlink loop or a parent directory without access. The helper uses the same check (`Path::exists` in Rust), so these paths give the defaults. If the file exists but the read fails, for example a directory, no read permission on the file or text that is not UTF-8, the helper stops with `Failed to read config file <path>: <reason>`.
