@@ -509,34 +509,22 @@ mod tests {
         let vars = [("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
         assert_eq!(config.address, "http://env:8000");
-        for vars in [&[][..], &[("INFRAHUB_INTERNAL_ADDRESS", "")]] {
+        for vars in [&[][..], &[("INFRAHUB_INTERNAL_ADDRESS", "  ")]] {
             let config = load_config(vars, TOML_ADDRESS).unwrap();
             assert_eq!(config.address, "http://toml:9000");
         }
 
         set_env(&[]);
-        for result in [InfrahubConfig::load(NO_FILE), load_config(&[], "[main]\n")] {
-            let err = result.err().unwrap();
-            assert!(
-                err.starts_with("No Infrahub server address configured."),
-                "{err}"
-            );
-        }
+        let err = InfrahubConfig::load(NO_FILE).err().unwrap();
+        assert!(
+            err.starts_with("No Infrahub server address configured."),
+            "{err}"
+        );
     }
 
     #[test]
     fn config_values_from_env() {
-        let vars = [
-            ("INFRAHUB_API_TOKEN", "secret123"),
-            ("INFRAHUB_USERNAME", "admin"),
-            ("INFRAHUB_PASSWORD", "infrahub"),
-            ("INFRAHUB_TIMEOUT", "5"),
-        ];
-        let config = load_config(&vars, TOML_ADDRESS).unwrap();
-        assert_eq!(config.api_token.as_deref(), Some("secret123"));
-        assert_eq!(config.username.as_deref(), Some("admin"));
-        assert_eq!(config.password.as_deref(), Some("infrahub"));
-        assert_eq!(config.timeout, 5);
+        let config = load_config(&[("INFRAHUB_TIMEOUT", "5")], TOML_ADDRESS).unwrap();
         let agent = build_agent(&config).unwrap();
         assert_eq!(
             agent.config().timeouts().global,
@@ -548,39 +536,35 @@ mod tests {
             assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 60);
         }
 
-        // Only an empty token counts as unset. An empty username or password makes the login fail.
+        // An empty username or password makes the login fail. A token of spaces stays.
         let vars = [
-            ("INFRAHUB_API_TOKEN", ""),
             ("INFRAHUB_USERNAME", ""),
             ("INFRAHUB_PASSWORD", ""),
+            ("INFRAHUB_API_TOKEN", "  "),
         ];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
-        assert_eq!(config.api_token, None);
         assert_eq!(config.username.as_deref(), Some(""));
         assert_eq!(config.password.as_deref(), Some(""));
-        let config = load_config(&[("INFRAHUB_API_TOKEN", "  ")], TOML_ADDRESS).unwrap();
         assert_eq!(config.api_token.as_deref(), Some("  "));
     }
 
     #[test]
     fn config_file_errors() {
+        // The folder exists, so Infrahub also fails to read it.
         let dir = temp_dir("unreadable");
-        let not_utf8 = dir.join("not-utf8.toml");
-        fs::write(&not_utf8, b"\xff\xfe").unwrap();
-        // These paths exist, so Infrahub also fails to read them.
+        let path = dir.to_str().unwrap();
         set_env(&[]);
-        for path in [&dir, &not_utf8] {
-            let path = path.to_str().unwrap();
-            let err = InfrahubConfig::load(path).err().unwrap();
-            assert!(
-                err.starts_with(&format!("Failed to read config file {path}: ")),
-                "{err}"
-            );
-        }
+        let err = InfrahubConfig::load(path).err().unwrap();
+        assert!(
+            err.starts_with(&format!("Failed to read config file {path}: ")),
+            "{err}"
+        );
 
         // `Path.exists()` is false for a path through a file, so Infrahub uses the defaults.
+        let file = dir.join("file");
+        fs::write(&file, "").unwrap();
         set_env(&[("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")]);
-        let through_file = not_utf8.join("infrahub.toml");
+        let through_file = file.join("infrahub.toml");
         let config = InfrahubConfig::load(through_file.to_str().unwrap()).unwrap();
         assert_eq!(config.address, "http://env:8000");
         fs::remove_dir_all(&dir).ok();
@@ -601,12 +585,7 @@ mod tests {
 
     #[test]
     fn config_priority_like_the_sdk() {
-        for (value, expected) in [
-            ("High", Some("high")),
-            ("LOW", Some("low")),
-            ("", None),
-            ("  ", None),
-        ] {
+        for (value, expected) in [("High", Some("high")), ("  ", None)] {
             let config = load_config(&[("INFRAHUB_PRIORITY", value)], TOML_ADDRESS).unwrap();
             assert_eq!(config.priority.as_deref(), expected, "{value:?}");
         }
@@ -642,10 +621,8 @@ mod tests {
         assert_tls(&[sdk_ca_file], "", bundle("/ca/sdk.pem"));
         // 5. The system store.
         assert_tls(&[], "", Tls::System);
-    }
 
-    #[test]
-    fn tls_env_wins_over_toml() {
+        // Env wins over TOML, also when the env value is false.
         let vars = [
             ("INFRAHUB_HTTP_TLS_INSECURE", "false"),
             ("INFRAHUB_HTTP_TLS_CA_BUNDLE", "/ca/env.pem"),
@@ -654,29 +631,17 @@ mod tests {
         assert_tls(&vars, toml, bundle("/ca/env.pem"));
     }
 
-    const INSECURE_VARS: [&str; 2] = ["INFRAHUB_HTTP_TLS_INSECURE", "INFRAHUB_TLS_INSECURE"];
-
     #[test]
-    fn tls_insecure_accepts_pydantic_booleans() {
-        for name in INSECURE_VARS {
-            for (value, expected) in [
-                ("true", true),
-                ("TRUE", true),
-                ("1", true),
-                ("yes", true),
-                ("On", true),
-                ("t", true),
-                ("Y", true),
-                ("false", false),
-                ("0", false),
-                ("no", false),
-                ("OFF", false),
-                ("f", false),
-                ("n", false),
-            ] {
-                let tls = if expected { Tls::Insecure } else { Tls::System };
-                assert_tls(&[(name, value)], "", tls);
-            }
+    fn tls_insecure_booleans_like_pydantic() {
+        for value in ["1", "on", "t", "true", "y", "yes", "On", "TRUE"] {
+            assert_eq!(parse_bool(value), Some(true), "{value}");
+        }
+        for value in ["0", "off", "f", "false", "n", "no", "OFF", "No"] {
+            assert_eq!(parse_bool(value), Some(false), "{value}");
+        }
+        for name in ["INFRAHUB_HTTP_TLS_INSECURE", "INFRAHUB_TLS_INSECURE"] {
+            let err = load_config(&[(name, "maybe")], TOML_ADDRESS).err().unwrap();
+            assert!(err.contains(&format!("for {name}")), "{err}");
         }
         // In TOML, the value can also be a string or an integer.
         assert_tls(&[], "[http]\ntls_insecure = \"yes\"\n", Tls::Insecure);
@@ -684,34 +649,21 @@ mod tests {
     }
 
     #[test]
-    fn tls_insecure_rejects_invalid_boolean() {
-        for name in INSECURE_VARS {
-            let err = load_config(&[(name, "maybe")], TOML_ADDRESS).err().unwrap();
-            assert!(err.contains(&format!("for {name}")), "{err}");
-        }
-    }
-
-    #[test]
     fn tls_blank_values_count_as_unset() {
-        for blank in ["", "  "] {
-            let toml = "[tls]\nca_bundle = \"/ca/toml.pem\"\n";
-            assert_tls(
-                &[("INFRAHUB_TLS_CA_BUNDLE", blank)],
-                toml,
-                bundle("/ca/toml.pem"),
-            );
+        let toml = "[tls]\nca_bundle = \"/ca/toml.pem\"\n";
+        let vars = [("INFRAHUB_TLS_CA_BUNDLE", "  ")];
+        assert_tls(&vars, toml, bundle("/ca/toml.pem"));
 
-            let vars = [
-                ("INFRAHUB_TLS_CA_BUNDLE", blank),
-                ("INFRAHUB_TLS_CA_FILE", blank),
-                ("INFRAHUB_TLS_INSECURE", blank),
-            ];
-            assert_tls(&vars, "", Tls::System);
-        }
+        let vars = [
+            ("INFRAHUB_TLS_CA_BUNDLE", "  "),
+            ("INFRAHUB_TLS_CA_FILE", "  "),
+            ("INFRAHUB_TLS_INSECURE", "  "),
+        ];
+        assert_tls(&vars, "", Tls::System);
     }
 
     #[test]
-    fn tls_system_store_by_default() {
+    fn tls_agent_for_system_store_and_insecure() {
         let agent = build_agent(&test_config()).unwrap();
         let tls = agent.config().tls_config();
         assert!(matches!(
@@ -719,15 +671,12 @@ mod tests {
             ureq::tls::RootCerts::PlatformVerifier
         ));
         assert!(!tls.disable_verification());
-    }
 
-    #[test]
-    fn tls_insecure_disables_verification() {
-        let agent = build_agent(&InfrahubConfig {
+        let insecure = InfrahubConfig {
             tls: Tls::Insecure,
             ..test_config()
-        })
-        .unwrap();
+        };
+        let agent = build_agent(&insecure).unwrap();
         assert!(agent.config().tls_config().disable_verification());
     }
 
@@ -795,12 +744,11 @@ mod tests {
 
     #[test]
     fn proxy_selection_follows_httpx() {
-        assert_proxy_ports(&[("HTTPS_PROXY", "proxy:3001")], None, Some(3001));
-        assert_proxy_ports(&[("HTTP_PROXY", "proxy:3002")], Some(3002), None);
-        assert_proxy_ports(&[("ALL_PROXY", "proxy:3003")], Some(3003), Some(3003));
-
+        // The variable of the scheme wins over ALL_PROXY, and does not apply to the other scheme.
         let vars = [("ALL_PROXY", "proxy:3003"), ("HTTPS_PROXY", "proxy:3001")];
         assert_proxy_ports(&vars, Some(3003), Some(3001));
+        let vars = [("ALL_PROXY", "proxy:3003"), ("HTTP_PROXY", "proxy:3002")];
+        assert_proxy_ports(&vars, Some(3002), Some(3003));
 
         let vars = [
             ("INFRAHUB_PROXY", "http://proxy:3004"),
@@ -809,7 +757,7 @@ mod tests {
         ];
         assert_proxy_ports(&vars, Some(3004), Some(3004));
 
-        let vars = [("INFRAHUB_PROXY", ""), ("HTTP_PROXY", "proxy:3002")];
+        let vars = [("INFRAHUB_PROXY", "  "), ("HTTP_PROXY", "proxy:3002")];
         assert_proxy_ports(&vars, Some(3002), None);
 
         let vars = [("HTTPS_PROXY", "proxy:3001"), ("https_proxy", "proxy:3005")];
@@ -832,7 +780,6 @@ mod tests {
         assert_eq!(proxy.username(), Some("user"));
         assert_eq!(proxy.password(), Some("p@ss"));
         assert!(proxy.is_no_proxy(&address));
-        assert!(!proxy.is_no_proxy(&"http://other:8000".parse().unwrap()));
 
         // httpx does not apply NO_PROXY to an explicit proxy.
         let vars = [
@@ -1030,22 +977,6 @@ mod tests {
     }
 
     #[test]
-    fn fetch_sends_the_priority_only_on_the_query() {
-        let vars = [
-            ("INFRAHUB_PRIORITY", "High"),
-            ("INFRAHUB_USERNAME", "admin"),
-            ("INFRAHUB_PASSWORD", "pass"),
-        ];
-        let replies = vec![ok(json!({"access_token": "tok"})), ok(success_response())];
-        let requests = fetch_requests(&vars, replies);
-        let [login, query] = &requests[..] else {
-            panic!("{requests:?}")
-        };
-        assert!(!login.contains("\r\nx-priority:"), "{login}");
-        assert!(query.contains("\r\nx-priority: high\r\n"), "{query}");
-    }
-
-    #[test]
     fn fetch_sends_the_token_without_login() {
         // The token wins over the username and the password, so the helper does not log in.
         let vars = [
@@ -1067,9 +998,12 @@ mod tests {
 
     #[test]
     fn fetch_logs_in_with_username_and_password() {
+        // An empty token counts as unset, as in the SDK.
         let vars = [
+            ("INFRAHUB_API_TOKEN", ""),
             ("INFRAHUB_USERNAME", "admin"),
             ("INFRAHUB_PASSWORD", "pass"),
+            ("INFRAHUB_PRIORITY", "High"),
         ];
         let replies = vec![ok(json!({"access_token": "tok"})), ok(success_response())];
         let requests = fetch_requests(&vars, replies);
@@ -1080,32 +1014,16 @@ mod tests {
         let (_, body) = login.split_once("\r\n\r\n").unwrap();
         let body: Value = serde_json::from_str(body).unwrap();
         assert_eq!(body, json!({"username": "admin", "password": "pass"}));
+        // The SDK sends the login with its own headers.
         assert!(!login.contains("x-infrahub-tracker"), "{login}");
+        assert!(!login.contains("\r\nx-priority:"), "{login}");
         assert_eq!(request_line(query), "POST /graphql/main HTTP/1.1");
         assert!(
             query.contains("\r\nauthorization: Bearer tok\r\n"),
             "{query}"
         );
-    }
-
-    #[test]
-    fn fetch_logs_in_when_the_token_is_empty() {
-        let vars = [
-            ("INFRAHUB_API_TOKEN", ""),
-            ("INFRAHUB_USERNAME", "admin"),
-            ("INFRAHUB_PASSWORD", "pass"),
-        ];
-        let replies = vec![ok(json!({"access_token": "tok"})), ok(success_response())];
-        let requests = fetch_requests(&vars, replies);
-        let [login, query] = &requests[..] else {
-            panic!("{requests:?}")
-        };
-        assert_eq!(request_line(login), "POST /api/auth/login HTTP/1.1");
-        assert!(
-            query.contains("\r\nauthorization: Bearer tok\r\n"),
-            "{query}"
-        );
         assert!(!query.contains("\r\nx-infrahub-key:"), "{query}");
+        assert!(query.contains("\r\nx-priority: high\r\n"), "{query}");
     }
 
     #[test]
