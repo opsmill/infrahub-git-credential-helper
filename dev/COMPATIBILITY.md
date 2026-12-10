@@ -48,6 +48,18 @@ Intentional differences:
   - Example: the [`docker-compose.yml`](https://github.com/opsmill/infrahub/blob/develop/docker-compose.yml) of Infrahub always sets `INFRAHUB_HTTP_TLS_INSECURE` (default `false`). In that deployment, `[http] tls_insecure = true` in `infrahub.toml` has no effect on the helper. Set the env var instead.
 - **SDK variables are a fallback.** Infrahub ignores `INFRAHUB_TLS_INSECURE` and `INFRAHUB_TLS_CA_FILE` for its own clients. The helper keeps them as rule 4, because earlier releases documented them. Keep them until a major release.
 
+Known difference: rustls refuses a server certificate that has `CA:TRUE`, also when the CA bundle is the same file. Python's `ssl.create_default_context(cafile=...)` accepts it. The helper fails with this error:
+
+```
+io: invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))
+```
+
+With the default OpenSSL config, `openssl req -x509` adds the `v3_ca` extensions, which set `CA:TRUE`. To make a self-signed certificate that the helper and Python both accept, add `basicConstraints=critical,CA:FALSE`:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 365 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" -addext "basicConstraints=critical,CA:FALSE"
+```
+
 ## System trust store
 
 Without a CA setting, the helper uses `ureq`'s `RootCerts::PlatformVerifier` (`rustls-platform-verifier`). Python's `ssl.create_default_context()` also uses the system store.
@@ -94,6 +106,9 @@ The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `mai
 
 - **Config file.** Infrahub reads the file only when `Path.exists()` is true (`load` in `backend/infrahub/config.py`). In Python 3.14, `Path.exists()` is false for a path that cannot be checked, for example a path through a file, a symlink loop or a parent directory without access. The helper uses the same check (`Path::exists` in Rust), so these paths give the defaults. If the file exists but the read fails, for example a directory, no read permission on the file or text that is not UTF-8, the helper stops with `Failed to read config file <path>: <reason>`.
 - **GraphQL errors.** Infrahub sends execution errors with HTTP 200. The SDK raises `GraphQLError` when the response has `errors`, also when it has `data`. The helper stops with `GraphQL error: <message>`, and joins several messages with ` | `.
-- **HTTP status of 400 or higher.** The helper does not read the body of the response, and shows `http status: <code>`. For 401 and 403, the SDK raises `AuthenticationError` with the server messages.
+- **HTTP 429.** When Infrahub is busy, it answers some requests with HTTP 429 and a `Retry-After` header (`api.backpressure_enabled`, on by default). The helper sends the login or the query again, up to 10 times, as the SDK does (`rate_limit_max_retries`). Before each retry, it waits for the `Retry-After` seconds, at most 60 (`rate_limit_backoff_max`). Before each wait, it prints the line of the SDK to stderr: `Rate limited (HTTP 429) on <url>, retry <n> in <seconds>s`. After the last retry, it stops with `http status: 429`, or with `Authentication failed: http status: 429` for the login.
+  - Known difference: if `Retry-After` is missing or is not a whole number of seconds, the helper waits 1 second. The SDK also reads an HTTP date. If it has no value that it can read, it waits a random time from 0 to `0.5 * 2**n` seconds, at most 60, where `n` is the number of retries before this one. Infrahub always sends a number of seconds.
+  - Known difference: the helper does not read the SDK settings `INFRAHUB_RATE_LIMIT_RETRY_ENABLED`, `INFRAHUB_RATE_LIMIT_MAX_RETRIES`, `INFRAHUB_RATE_LIMIT_BACKOFF_BASE` and `INFRAHUB_RATE_LIMIT_BACKOFF_MAX`.
+- **Other HTTP status of 400 or higher.** The helper does not read the body of the response, and shows `http status: <code>`. For 401 and 403, the SDK raises `AuthenticationError` with the server messages.
 
 The Python helper does not catch these exceptions, so it prints a traceback to stderr. The helper prints one line instead, on the same channel as its other errors: stdout for `infrahub-git-credential` and stderr for `infrahub-git-askpass` (see "Stdout vs stderr"). The exit code is 1 in both cases.

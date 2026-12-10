@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- If Infrahub answers HTTP 429, the helper sends the login or the query again, up to 10 times, as the SDK does. Before each retry, it waits for the `Retry-After` seconds (1 second without a number, 60 at most) and prints `Rate limited (HTTP 429) on <url>, retry <n> in <seconds>s` to stderr. Before, it stopped at once with `http status: 429`.
+
+### Fixed
+
+- A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address` from the config file. Before, it failed with `bad uri: /graphql/main is missing scheme`.
+- An empty `INFRAHUB_API_TOKEN` counts as unset, as in the SDK, so the helper logs in with `INFRAHUB_USERNAME` and `INFRAHUB_PASSWORD`. Before, it sent an empty `X-INFRAHUB-KEY` header and did not log in.
+
 ## [0.3.5] - 2026-12-04
 
 ### Fixed
