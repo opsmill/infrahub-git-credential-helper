@@ -155,7 +155,7 @@ impl InfrahubConfig {
             timeout: env::var("INFRAHUB_TIMEOUT")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(30),
+                .unwrap_or(60),
             default_branch: env::var("INFRAHUB_DEFAULT_BRANCH")
                 .unwrap_or_else(|_| "main".to_string()),
             tls,
@@ -551,7 +551,7 @@ mod tests {
 
         // A missing or invalid timeout gives the default.
         for vars in [&[][..], &[("INFRAHUB_TIMEOUT", "soon")]] {
-            assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 30);
+            assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 60);
         }
 
         // A blank value counts as unset, but a password can be made of spaces.
