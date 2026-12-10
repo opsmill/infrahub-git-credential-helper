@@ -81,9 +81,7 @@ impl InfrahubConfig {
             TomlConfig::default()
         };
 
-        let address = env::var("INFRAHUB_INTERNAL_ADDRESS")
-            .ok()
-            .or(file.main.internal_address)
+        let address = setting("INFRAHUB_INTERNAL_ADDRESS", file.main.internal_address)
             .ok_or(
                 "No Infrahub server address configured. Set INFRAHUB_INTERNAL_ADDRESS or configure [main].internal_address in config file.",
             )?;
@@ -132,11 +130,14 @@ impl InfrahubConfig {
             }
         };
 
+        // Not `setting`: the SDK skips an empty value, but accepts a password made of spaces.
+        let non_empty = |name| env::var(name).ok().filter(|v| !v.is_empty());
+
         Ok(Self {
             address,
-            api_token: env::var("INFRAHUB_API_TOKEN").ok(),
-            username: env::var("INFRAHUB_USERNAME").ok(),
-            password: env::var("INFRAHUB_PASSWORD").ok(),
+            api_token: non_empty("INFRAHUB_API_TOKEN"),
+            username: non_empty("INFRAHUB_USERNAME"),
+            password: non_empty("INFRAHUB_PASSWORD"),
             timeout: env::var("INFRAHUB_TIMEOUT")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -481,8 +482,10 @@ mod tests {
         let vars = [("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
         assert_eq!(config.address, "http://env:8000");
-        let config = load_config(&[], TOML_ADDRESS).unwrap();
-        assert_eq!(config.address, "http://toml:9000");
+        for vars in [&[][..], &[("INFRAHUB_INTERNAL_ADDRESS", "")]] {
+            let config = load_config(vars, TOML_ADDRESS).unwrap();
+            assert_eq!(config.address, "http://toml:9000");
+        }
 
         set_env(&[]);
         for result in [InfrahubConfig::load(NO_FILE), load_config(&[], "[main]\n")] {
@@ -517,6 +520,16 @@ mod tests {
         for vars in [&[][..], &[("INFRAHUB_TIMEOUT", "soon")]] {
             assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 30);
         }
+
+        let vars = [
+            ("INFRAHUB_API_TOKEN", ""),
+            ("INFRAHUB_USERNAME", ""),
+            ("INFRAHUB_PASSWORD", "  "),
+        ];
+        let config = load_config(&vars, TOML_ADDRESS).unwrap();
+        assert_eq!(config.api_token, None);
+        assert_eq!(config.username, None);
+        assert_eq!(config.password.as_deref(), Some("  "));
     }
 
     #[test]
@@ -1006,6 +1019,26 @@ mod tests {
             query.contains("\r\nauthorization: Bearer tok\r\n"),
             "{query}"
         );
+    }
+
+    #[test]
+    fn fetch_logs_in_when_the_token_is_empty() {
+        let vars = [
+            ("INFRAHUB_API_TOKEN", ""),
+            ("INFRAHUB_USERNAME", "admin"),
+            ("INFRAHUB_PASSWORD", "pass"),
+        ];
+        let replies = vec![ok(json!({"access_token": "tok"})), ok(success_response())];
+        let requests = fetch_requests(&vars, replies);
+        let [login, query] = &requests[..] else {
+            panic!("{requests:?}")
+        };
+        assert_eq!(request_line(login), "POST /api/auth/login HTTP/1.1");
+        assert!(
+            query.contains("\r\nauthorization: Bearer tok\r\n"),
+            "{query}"
+        );
+        assert!(!query.contains("\r\nx-infrahub-key:"), "{query}");
     }
 
     #[test]
