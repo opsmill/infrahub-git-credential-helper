@@ -241,6 +241,7 @@ fn build_agent(config: &InfrahubConfig) -> Result<ureq::Agent, String> {
 
     // Always set the proxy: the default config takes the first proxy variable for every scheme.
     Ok(ureq::config::Config::builder()
+        .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(config.timeout)))
         .tls_config(tls.build())
         .proxy(build_proxy(config)?)
@@ -274,6 +275,32 @@ fn build_proxy(config: &InfrahubConfig) -> Result<Option<ureq::Proxy>, String> {
     builder.build().map(Some).map_err(invalid)
 }
 
+/// Send the request from `send`, and send it again after an HTTP 429, as the SDK does.
+/// Infrahub answers 429 with `Retry-After` when it is busy.
+fn send_with_retry(
+    send: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut retries = 0;
+    loop {
+        let resp = send().map_err(|e| e.to_string())?;
+        let status = resp.status();
+        if status == ureq::http::StatusCode::TOO_MANY_REQUESTS && retries < 10 {
+            let seconds = resp
+                .headers()
+                .get(ureq::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(1);
+            std::thread::sleep(Duration::from_secs(seconds.min(60)));
+            retries += 1;
+        } else if status.is_client_error() || status.is_server_error() {
+            return Err(format!("http status: {}", status.as_u16()));
+        } else {
+            return Ok(resp);
+        }
+    }
+}
+
 /// Authenticate with Infrahub and return the auth header (name, value).
 fn resolve_auth_header(
     agent: &ureq::Agent,
@@ -286,11 +313,13 @@ fn resolve_auth_header(
     if let (Some(username), Some(password)) = (&config.username, &config.password) {
         let url = format!("{}/api/auth/login", config.address.trim_end_matches('/'));
         let body = serde_json::json!({ "username": username, "password": password });
-        let mut resp = agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .send_json(&body)
-            .map_err(|e| format!("Authentication failed: {e}"))?;
+        let mut resp = send_with_retry(|| {
+            agent
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .send_json(&body)
+        })
+        .map_err(|e| format!("Authentication failed: {e}"))?;
         let data: serde_json::Value = resp
             .body_mut()
             .read_json()
@@ -318,15 +347,16 @@ pub fn fetch_credential(
     };
     let request_body = GetRepoCredential::build_query(variables);
 
-    let mut req = agent
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .header("X-Infrahub-Tracker", "infrahub-git-credential-helper");
-    if let Some((name, value)) = auth_header {
-        req = req.header(name, value);
-    }
-
-    let mut resp = req.send_json(&request_body).map_err(|e| e.to_string())?;
+    let mut resp = send_with_retry(|| {
+        let mut req = agent
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("X-Infrahub-Tracker", "infrahub-git-credential-helper");
+        if let Some((name, value)) = &auth_header {
+            req = req.header(*name, value);
+        }
+        req.send_json(&request_body)
+    })?;
     let response_body: graphql_client::Response<get_repo_credential::ResponseData> =
         resp.body_mut().read_json().map_err(|e| e.to_string())?;
 
@@ -822,15 +852,28 @@ mod tests {
         }
     }
 
-    /// Answer one request per body over plain HTTP. Return each request as the server got it.
-    fn serve(bodies: Vec<Value>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+    /// One answer of the test server: the status, extra header lines and the JSON body.
+    type Reply = (&'static str, &'static str, Value);
+
+    fn ok(body: Value) -> Reply {
+        ("200 OK", "", body)
+    }
+
+    fn rate_limited() -> Reply {
+        let body = json!({"errors": [{"message": "busy"}]});
+        ("429 Too Many Requests", "Retry-After: 0\r\n", body)
+    }
+
+    /// Answer one request per reply over plain HTTP. Send each request, as the server got it,
+    /// to the receiver before the answer, so a test does not wait for requests that do not come.
+    fn serve(replies: Vec<Reply>) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{BufRead, BufReader, Read, Write};
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
-        let handle = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for body in bodies {
+        let (requests, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (status, headers, body) in replies {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut request = String::new();
@@ -851,33 +894,42 @@ mod tests {
                 let mut payload = vec![0; content_length];
                 reader.read_exact(&mut payload).unwrap();
                 request.push_str(&String::from_utf8(payload).unwrap());
+                requests.send(request).unwrap();
 
                 let body = body.to_string();
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 )
                 .unwrap();
-                requests.push(request);
             }
-            requests
         });
-        (address, handle)
+        (address, received)
     }
 
-    /// Fetch the credential from a test server with only `vars` set. Return the requests.
-    fn fetch_requests(vars: &[(&str, &str)], bodies: Vec<Value>) -> Vec<String> {
-        let (address, server) = serve(bodies);
+    /// Fetch the credential from a test server with only `vars` set.
+    /// Return the result and the requests.
+    fn fetch(
+        vars: &[(&str, &str)],
+        replies: Vec<Reply>,
+    ) -> (Result<(String, String), String>, Vec<String>) {
+        let (address, requests) = serve(replies);
         // A "/" at the end of the address must not change the URLs.
         let address = format!("{address}/");
         let mut all = vec![("INFRAHUB_INTERNAL_ADDRESS", address.as_str())];
         all.extend_from_slice(vars);
         set_env(&all);
         let config = InfrahubConfig::load(NO_FILE).unwrap();
-        let credential = fetch_credential(&config, "https://github.com/opsmill/repo.git");
+        let result = fetch_credential(&config, "https://github.com/opsmill/repo.git");
+        (result, requests.try_iter().collect())
+    }
+
+    /// Fetch the credential, check that it is the one of `success_response`, and return the requests.
+    fn fetch_requests(vars: &[(&str, &str)], replies: Vec<Reply>) -> Vec<String> {
+        let (credential, requests) = fetch(vars, replies);
         assert_eq!(credential.unwrap(), ("myuser".into(), "mypass".into()));
-        server.join().unwrap()
+        requests
     }
 
     fn request_line(request: &str) -> &str {
@@ -903,7 +955,7 @@ mod tests {
                 "POST /graphql/main HTTP/1.1",
             ),
         ] {
-            let requests = fetch_requests(var.as_slice(), vec![success_response()]);
+            let requests = fetch_requests(var.as_slice(), vec![ok(success_response())]);
             let [query] = &requests[..] else {
                 panic!("{requests:?}")
             };
@@ -921,7 +973,7 @@ mod tests {
             ("INFRAHUB_USERNAME", "admin"),
             ("INFRAHUB_PASSWORD", "pass"),
         ];
-        let requests = fetch_requests(&vars, vec![success_response()]);
+        let requests = fetch_requests(&vars, vec![ok(success_response())]);
         let [query] = &requests[..] else {
             panic!("{requests:?}")
         };
@@ -939,8 +991,8 @@ mod tests {
             ("INFRAHUB_USERNAME", "admin"),
             ("INFRAHUB_PASSWORD", "pass"),
         ];
-        let bodies = vec![json!({"access_token": "tok"}), success_response()];
-        let requests = fetch_requests(&vars, bodies);
+        let replies = vec![ok(json!({"access_token": "tok"})), ok(success_response())];
+        let requests = fetch_requests(&vars, replies);
         let [login, query] = &requests[..] else {
             panic!("{requests:?}")
         };
@@ -954,5 +1006,55 @@ mod tests {
             query.contains("\r\nauthorization: Bearer tok\r\n"),
             "{query}"
         );
+    }
+
+    #[test]
+    fn fetch_retries_http_429() {
+        let requests = fetch_requests(&[], vec![rate_limited(), ok(success_response())]);
+        let lines: Vec<&str> = requests.iter().map(|r| request_line(r)).collect();
+        assert_eq!(lines, ["POST /graphql/main HTTP/1.1"; 2]);
+
+        let vars = [
+            ("INFRAHUB_USERNAME", "admin"),
+            ("INFRAHUB_PASSWORD", "pass"),
+        ];
+        let replies = vec![
+            rate_limited(),
+            ok(json!({"access_token": "tok"})),
+            ok(success_response()),
+        ];
+        let requests = fetch_requests(&vars, replies);
+        let lines: Vec<&str> = requests.iter().map(|r| request_line(r)).collect();
+        let login = "POST /api/auth/login HTTP/1.1";
+        assert_eq!(lines, [login, login, "POST /graphql/main HTTP/1.1"]);
+        assert!(requests[2].contains("\r\nauthorization: Bearer tok\r\n"));
+    }
+
+    #[test]
+    fn fetch_http_errors() {
+        let denied = (
+            "401 Unauthorized",
+            "",
+            json!({"errors": [{"message": "denied"}]}),
+        );
+        let login = [
+            ("INFRAHUB_USERNAME", "admin"),
+            ("INFRAHUB_PASSWORD", "pass"),
+        ];
+        // The first request and 10 retries, as in the SDK.
+        for (vars, replies, error, count) in [
+            (&[][..], vec![rate_limited(); 11], "http status: 429", 11),
+            (&[][..], vec![denied.clone()], "http status: 401", 1),
+            (
+                &login[..],
+                vec![denied],
+                "Authentication failed: http status: 401",
+                1,
+            ),
+        ] {
+            let (result, requests) = fetch(vars, replies);
+            assert_eq!(result, Err(error.to_string()));
+            assert_eq!(requests.len(), count, "{error}");
+        }
     }
 }
