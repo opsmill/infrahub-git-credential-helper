@@ -27,6 +27,8 @@ Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fiel
 
 The helper removes the spaces around the address. The SDK accepts a space after the address, but refuses a space before it.
 
+`INFRAHUB_PRIORITY` sets the `X-Priority` header of the query, as in the SDK. The value is `high`, `medium` or `low`, in any case, and the helper sends it in lowercase. The login does not send the header. Known difference: a blank value counts as unset. The SDK rejects a blank value, so the Python helper fails.
+
 Empty values:
 
 - A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address`.
@@ -95,6 +97,8 @@ Rules that match Python:
 - The lowercase name wins over the uppercase name, as in `urllib.request.getproxies`. An empty lowercase value turns off the uppercase one.
 - An empty value counts as unset.
 - `NO_PROXY` (or `no_proxy`) applies to the proxies from rules 2 and 3. The helper trims the spaces around each entry.
+
+The helper does not read `INFRAHUB_PROXY_MOUNTS_HTTP` and `INFRAHUB_PROXY_MOUNTS_HTTPS`. In the SDK, they set one proxy for each scheme when `INFRAHUB_PROXY` is unset, and if only one is set, the other scheme connects directly. The helper sends all its requests to the one Infrahub address, so use `INFRAHUB_PROXY` instead.
 
 Known difference: `ureq` matches `NO_PROXY` entries in its own way. `example.com` matches only `example.com`. In httpx, it also matches `sub.example.com`. To match the subdomains in both, use `.example.com`.
 

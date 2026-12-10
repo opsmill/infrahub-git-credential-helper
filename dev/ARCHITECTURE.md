@@ -33,7 +33,7 @@ When the upstream schema changes, `cargo check` catches breakage at build time. 
 
 `InfrahubConfig::load(config_path)` resolves in this order:
 
-1. Env vars (`INFRAHUB_INTERNAL_ADDRESS`, `INFRAHUB_API_TOKEN`, `INFRAHUB_USERNAME` / `INFRAHUB_PASSWORD`, `INFRAHUB_PROXY`, `INFRAHUB_HTTP_TLS_*`, `INFRAHUB_TLS_*`, `INFRAHUB_TIMEOUT`, `INFRAHUB_DEFAULT_BRANCH`)
+1. Env vars (`INFRAHUB_INTERNAL_ADDRESS`, `INFRAHUB_API_TOKEN`, `INFRAHUB_USERNAME` / `INFRAHUB_PASSWORD`, `INFRAHUB_PROXY`, `INFRAHUB_HTTP_TLS_*`, `INFRAHUB_TLS_*`, `INFRAHUB_TIMEOUT`, `INFRAHUB_DEFAULT_BRANCH`, `INFRAHUB_PRIORITY`)
 2. `[main].internal_address`, `[http]` and `[tls]` from the TOML file at `config_path`
 
 The binaries get `config_path` from clap: `--config-file`, then `INFRAHUB_CONFIG`, default `infrahub.toml`.
