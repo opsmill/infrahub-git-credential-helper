@@ -48,6 +48,8 @@ TLS verification uses the first rule that applies:
 
 These are the settings that Infrahub uses for its own HTTP clients. A CA bundle replaces the system trust store. A value that contains `-----BEGIN ` is PEM text, else it is a file path. Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`, in any case.
 
+The helper refuses a server certificate that has `CA:TRUE`, also when the CA bundle is the same file. Python accepts it. See `dev/COMPATIBILITY.md` for the error and an `openssl` command that makes a certificate that both accept.
+
 `INFRAHUB_PROXY` applies to every request. Without it, the helper selects the proxy by the scheme of the Infrahub address, like httpx:
 
 - For an `https://` address: `HTTPS_PROXY`, else `ALL_PROXY`.

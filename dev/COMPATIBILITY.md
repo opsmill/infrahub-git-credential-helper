@@ -48,6 +48,18 @@ Intentional differences:
   - Example: the [`docker-compose.yml`](https://github.com/opsmill/infrahub/blob/develop/docker-compose.yml) of Infrahub always sets `INFRAHUB_HTTP_TLS_INSECURE` (default `false`). In that deployment, `[http] tls_insecure = true` in `infrahub.toml` has no effect on the helper. Set the env var instead.
 - **SDK variables are a fallback.** Infrahub ignores `INFRAHUB_TLS_INSECURE` and `INFRAHUB_TLS_CA_FILE` for its own clients. The helper keeps them as rule 4, because earlier releases documented them. Keep them until a major release.
 
+Known difference: rustls refuses a server certificate that has `CA:TRUE`, also when the CA bundle is the same file. Python's `ssl.create_default_context(cafile=...)` accepts it. The helper fails with this error:
+
+```
+io: invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))
+```
+
+With the default OpenSSL config, `openssl req -x509` adds the `v3_ca` extensions, which set `CA:TRUE`. To make a self-signed certificate that the helper and Python both accept, add `basicConstraints=critical,CA:FALSE`:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out cert.pem -days 2 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost" -addext "basicConstraints=critical,CA:FALSE"
+```
+
 ## System trust store
 
 Without a CA setting, the helper uses `ureq`'s `RootCerts::PlatformVerifier` (`rustls-platform-verifier`). Python's `ssl.create_default_context()` also uses the system store.
