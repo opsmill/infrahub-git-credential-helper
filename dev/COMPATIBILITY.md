@@ -102,6 +102,12 @@ Some proxies refuse `CONNECT` to ports other than 443, for example Squid with it
 - If Infrahub is reachable without the proxy, do not set `INFRAHUB_PROXY`, and add the Infrahub host to `NO_PROXY`.
 - Use an `https://` address.
 
+## Relative config path
+
+Without `INFRAHUB_CONFIG` or `--config-file`, the helper reads `infrahub.toml` from the current folder, as the Python helper does. Git starts the helper inside the clone of the repository, so a person who can push an `infrahub.toml` to a synced branch can set `[http].tls_insecure`, `[http].tls_ca_bundle` and `[tls].ca_bundle` when their env vars are unset. With an `https://` address and a way to intercept the traffic, that person can get the API token. In the Python helper, the file also wins over env, so it can also change `internal_address`.
+
+Set an absolute `INFRAHUB_CONFIG` in the environment of the Infrahub worker, so the git processes and the helper inherit it. The file does not have to exist: without it, the helper uses the env vars and the defaults.
+
 ## Default branch
 
 The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `main`). It encodes the branch name like the SDK, which uses Python's `quote(branch, safe="")`. An empty value sends the query to `/graphql`, as the SDK does. The helper does not support `INFRAHUB_DEFAULT_BRANCH_FROM_GIT`.

@@ -39,6 +39,8 @@ Configuration is resolved in the following order:
 | Skip TLS verification (SDK, fallback) | `INFRAHUB_TLS_INSECURE` | - | `false` |
 | Custom CA certificate (SDK, fallback) | `INFRAHUB_TLS_CA_FILE` | - | None |
 
+Set `INFRAHUB_CONFIG` to an absolute path in the environment of the Infrahub worker. Without it, the helper reads `infrahub.toml` from the repository clone that git runs it in. See `dev/COMPATIBILITY.md`.
+
 TLS verification uses the first rule that applies:
 
 1. If `http.tls_insecure` is true, the helper does not verify certificates.
