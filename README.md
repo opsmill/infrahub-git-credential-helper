@@ -41,6 +41,8 @@ Configuration is resolved in the following order:
 
 `INFRAHUB_TIMEOUT` applies to each request. If Infrahub answers HTTP 429, the helper waits and sends the request again, up to 10 times. These waits are not part of the timeout. See `dev/COMPATIBILITY.md`.
 
+Set `INFRAHUB_CONFIG` to an absolute path in the environment of the Infrahub worker. Without it, the helper reads `infrahub.toml` from the repository clone that git runs it in. See `dev/COMPATIBILITY.md`.
+
 TLS verification uses the first rule that applies:
 
 1. If `http.tls_insecure` is true, the helper does not verify certificates.
