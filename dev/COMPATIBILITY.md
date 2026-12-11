@@ -104,7 +104,14 @@ Some proxies refuse `CONNECT` to ports other than 443, for example Squid with it
 
 ## Relative config path
 
-Without `INFRAHUB_CONFIG` or `--config-file`, the helper reads `infrahub.toml` from the current folder, as the Python helper does. Git starts the helper inside the clone of the repository, so a person who can push an `infrahub.toml` to a synced branch can set `[http].tls_insecure`, `[http].tls_ca_bundle` and `[tls].ca_bundle` when their env vars are unset. With an `https://` address and a way to intercept the traffic, that person can get the API token. In the Python helper, the file also wins over env, so it can also change `internal_address`.
+Without `INFRAHUB_CONFIG` or `--config-file`, the helper reads `infrahub.toml` from the current folder, as the Python helper does. For a fetch or a push, git starts the helper inside the clone of the repository. For the first clone, git starts it in the folder of the worker (`Repo.clone_from` in `backend/infrahub/git/base.py`).
+
+So a person who can push an `infrahub.toml` to a synced branch can set `[main].internal_address`, `[http].tls_insecure`, `[http].tls_ca_bundle` and `[tls].ca_bundle` when their env vars are unset or blank. The first TLS rule that applies wins, so a file value of an earlier rule also wins over the env var of a later rule. For example, `[http].tls_insecure = true` in the file wins over `INFRAHUB_TLS_CA_BUNDLE` in the env.
+
+- With `internal_address`, the helper sends the API token, or the username and the password, to the server of that person. That person does not have to intercept the traffic.
+- With the TLS settings, an `https://` address and a way to intercept the traffic, that person can get the API token.
+
+In the Python helper, the file wins over env, so the file can change these settings also when their env vars are set.
 
 Set `INFRAHUB_CONFIG` in the environment of the Infrahub worker to the absolute path of the file that the worker reads. The git processes and the helper inherit it. Infrahub also reads this variable for its own settings (`ConfiguredSettings.initialize` in `backend/infrahub/config.py`), so do not set it to a different file. With a different file, the worker reads that file and not its own. If that file does not exist, Infrahub uses its defaults and shows no error. If the worker has no config file, the path can be a file that does not exist: the helper then uses the env vars and the defaults.
 
