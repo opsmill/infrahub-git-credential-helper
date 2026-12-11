@@ -8,7 +8,7 @@
 
 ### Changed
 
-- The default of `INFRAHUB_TIMEOUT` is 60 seconds, as in the SDK. Before, it was 30 seconds. The connect stops after 10 seconds, or after `INFRAHUB_TIMEOUT` if it is shorter, as in the SDK.
+- The default of `INFRAHUB_TIMEOUT` is 60 seconds, as in the SDK. Before, it was 30 seconds. The connect stops after 10 seconds, or after `INFRAHUB_TIMEOUT` if it is shorter, as in the SDK for a direct connection. Behind an HTTP proxy, this limit also covers the wait for the answer to `CONNECT`. The SDK waits for that answer up to `INFRAHUB_TIMEOUT`.
 - If Infrahub answers HTTP 429, the helper sends the login or the query again, up to 10 times, as the SDK does. Before each retry, it waits for the `Retry-After` seconds (1 second without a number, 60 at most) and prints `Rate limited (HTTP 429) on <url>, retry <n> in <seconds>s` to stderr. Before, it stopped at once with `http status: 429`.
 
 ### Fixed
