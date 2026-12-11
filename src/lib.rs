@@ -791,6 +791,7 @@ mod tests {
         assert_eq!(proxy.username(), Some("user"));
         assert_eq!(proxy.password(), Some("p@ss"));
         assert!(proxy.is_no_proxy(&address));
+        assert!(!proxy.is_no_proxy(&"http://other:8000".parse().unwrap()));
 
         // httpx does not apply NO_PROXY to an explicit proxy.
         let vars = [
