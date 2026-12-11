@@ -25,6 +25,8 @@ Do not unify these channels.
 
 Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fields). The address comes only from `INFRAHUB_INTERNAL_ADDRESS` or `[main].internal_address`, as in the Python helper. The helper does not read the SDK's `INFRAHUB_ADDRESS`.
 
+`INFRAHUB_PRIORITY` sets the `X-Priority` header of the query, as in the SDK. The value is `high`, `medium` or `low`, in any case, and the helper sends it in lowercase. The login does not send the header. Known difference: a blank value counts as unset. The SDK rejects a blank value, so the Python helper fails.
+
 ## TLS settings
 
 The Python helper builds its TLS context from Infrahub's settings (`backend/infrahub/git_credential/client.py` and `backend/infrahub/tls/context_builder.py` in `opsmill/infrahub`). The helper uses the same order. The first rule that applies wins:
@@ -86,6 +88,8 @@ Rules that match Python:
 - An empty value counts as unset.
 - `NO_PROXY` (or `no_proxy`) applies to the proxies from rules 2 and 3. The helper trims the spaces around each entry.
 
+The helper does not read `INFRAHUB_PROXY_MOUNTS_HTTP` and `INFRAHUB_PROXY_MOUNTS_HTTPS`. In the SDK, they set one proxy for each scheme when `INFRAHUB_PROXY` is unset, and if only one is set, the other scheme connects directly. The helper sends all its requests to the one Infrahub address, so use `INFRAHUB_PROXY` instead.
+
 Known difference: `ureq` matches `NO_PROXY` entries in its own way. `example.com` matches only `example.com`. In httpx, it also matches `sub.example.com`. To match the subdomains in both, use `.example.com`.
 
 ## Proxy with an `http://` address
@@ -98,9 +102,31 @@ Some proxies refuse `CONNECT` to ports other than 443, for example Squid with it
 - If Infrahub is reachable without the proxy, do not set `INFRAHUB_PROXY`, and add the Infrahub host to `NO_PROXY`.
 - Use an `https://` address.
 
+## Relative config path
+
+Without `INFRAHUB_CONFIG` or `--config-file`, the helper reads `infrahub.toml` from the current folder, as the Python helper does. For a fetch or a push, git starts the helper inside the clone of the repository. For the first clone, git starts it in the folder of the worker (`Repo.clone_from` in `backend/infrahub/git/base.py`).
+
+So a person who can push an `infrahub.toml` to a synced branch can set `[main].internal_address`, `[http].tls_insecure`, `[http].tls_ca_bundle` and `[tls].ca_bundle` when their env vars are unset or blank. The first TLS rule that applies wins, so a file value of an earlier rule also wins over the env var of a later rule. For example, `[http].tls_insecure = true` in the file wins over `INFRAHUB_TLS_CA_BUNDLE` in the env.
+
+- With `internal_address`, the helper sends the API token, or the username and the password, to the server of that person. That person does not have to intercept the traffic.
+- With the TLS settings, an `https://` address and a way to intercept the traffic, that person can get the API token.
+
+In the Python helper, the file wins over env, so the file can change these settings also when their env vars are set.
+
+Set `INFRAHUB_CONFIG` in the environment of the Infrahub worker to the absolute path of the file that the worker reads. The git processes and the helper inherit it. Infrahub also reads this variable for its own settings (`ConfiguredSettings.initialize` in `backend/infrahub/config.py`), so do not set it to a different file. With a different file, the worker reads that file and not its own. If that file does not exist, Infrahub uses its defaults and shows no error. If the worker has no config file, the path can be a file that does not exist: the helper then uses the env vars and the defaults.
+
 ## Default branch
 
 The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `main`). It encodes the branch name like the SDK, which uses Python's `quote(branch, safe="")`. An empty value sends the query to `/graphql`, as the SDK does. The helper does not support `INFRAHUB_DEFAULT_BRANCH_FROM_GIT`.
+
+## Timeout
+
+`INFRAHUB_TIMEOUT` has the default of the SDK, 60 seconds. The SDK applies it to each phase of a request (read, write and the wait for a free connection), and connects with `INFRAHUB_CONNECT_TIMEOUT` (default 10 seconds, at most `INFRAHUB_TIMEOUT`). The helper applies `INFRAHUB_TIMEOUT` to the whole request, from the connect to the end of the response. It also stops the connect after 10 seconds, or after `INFRAHUB_TIMEOUT` if it is shorter. For a direct connection, this is what the SDK does with its default. The connect includes TCP, the proxy and the TLS handshake.
+
+Known differences:
+
+- The helper does not read `INFRAHUB_CONNECT_TIMEOUT`.
+- Behind an HTTP proxy, the connect limit of the helper also covers the wait for the answer of the proxy to `CONNECT`. The SDK waits for that answer up to `INFRAHUB_TIMEOUT`. So if the proxy answers after more than 10 seconds, the SDK works and the helper fails.
 
 ## Errors from the config file and from GraphQL
 

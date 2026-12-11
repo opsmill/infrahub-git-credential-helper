@@ -29,14 +29,17 @@ Configuration is resolved in the following order:
 | Config file path | `INFRAHUB_CONFIG` | - | `infrahub.toml` |
 | Username | `INFRAHUB_USERNAME` | - | None |
 | Password | `INFRAHUB_PASSWORD` | - | None |
-| Timeout (seconds) | `INFRAHUB_TIMEOUT` | - | `30` |
+| Timeout (seconds) | `INFRAHUB_TIMEOUT` | - | `60` |
 | Proxy | `INFRAHUB_PROXY` | - | None |
 | Default branch | `INFRAHUB_DEFAULT_BRANCH` | - | `main` |
+| Request priority (`high`, `medium` or `low`) | `INFRAHUB_PRIORITY` | - | None |
 | Skip TLS verification | `INFRAHUB_HTTP_TLS_INSECURE` | `[http].tls_insecure` | `false` |
 | CA bundle (file path or PEM text) | `INFRAHUB_HTTP_TLS_CA_BUNDLE` | `[http].tls_ca_bundle` | None |
 | Global CA bundle (file path or PEM text) | `INFRAHUB_TLS_CA_BUNDLE` | `[tls].ca_bundle` | None |
 | Skip TLS verification (SDK, fallback) | `INFRAHUB_TLS_INSECURE` | - | `false` |
 | Custom CA certificate (SDK, fallback) | `INFRAHUB_TLS_CA_FILE` | - | None |
+
+Set `INFRAHUB_CONFIG` in the environment of the Infrahub worker to the absolute path of the file that the worker reads. Without it, the helper reads `infrahub.toml` from the folder that git starts it in. Infrahub also reads `INFRAHUB_CONFIG`: see `dev/COMPATIBILITY.md` before you set it.
 
 TLS verification uses the first rule that applies:
 
