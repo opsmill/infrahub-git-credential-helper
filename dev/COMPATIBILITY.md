@@ -25,6 +25,8 @@ Do not unify these channels.
 
 Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fields). The address comes only from `INFRAHUB_INTERNAL_ADDRESS` or `[main].internal_address`, as in the Python helper. The helper does not read the SDK's `INFRAHUB_ADDRESS`.
 
+The helper removes the spaces around the address. The SDK accepts a space after the address, but refuses a space before it.
+
 Empty values:
 
 - A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address`.

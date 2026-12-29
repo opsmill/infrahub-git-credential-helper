@@ -87,8 +87,9 @@ impl InfrahubConfig {
             .ok_or(
                 "No Infrahub server address configured. Set INFRAHUB_INTERNAL_ADDRESS or configure [main].internal_address in config file.",
             )?;
+        let address = address.trim();
         // Without a scheme, the error of ureq can show the full address, which can hold a password.
-        if !Regex::new("(?i)^https?://").unwrap().is_match(&address) {
+        if !Regex::new("(?i)^https?://").unwrap().is_match(address) {
             return Err("The Infrahub address must start with http:// or https://".to_string());
         }
 
@@ -148,7 +149,7 @@ impl InfrahubConfig {
         }
 
         Ok(Self {
-            address,
+            address: address.to_string(),
             api_token,
             username,
             password,
@@ -505,9 +506,11 @@ mod tests {
 
     #[test]
     fn config_address_from_env_then_toml() {
-        let vars = [("INFRAHUB_INTERNAL_ADDRESS", "HTTP://env:8000")];
-        let config = load_config(&vars, TOML_ADDRESS).unwrap();
-        assert_eq!(config.address, "HTTP://env:8000");
+        for address in ["HTTP://env:8000", " HTTP://env:8000\n"] {
+            let vars = [("INFRAHUB_INTERNAL_ADDRESS", address)];
+            let config = load_config(&vars, TOML_ADDRESS).unwrap();
+            assert_eq!(config.address, "HTTP://env:8000");
+        }
         for vars in [&[][..], &[("INFRAHUB_INTERNAL_ADDRESS", "  ")]] {
             let config = load_config(vars, TOML_ADDRESS).unwrap();
             assert_eq!(config.address, "http://toml:9000");

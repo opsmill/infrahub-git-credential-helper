@@ -12,6 +12,7 @@
 - A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address` from the config file. Before, an empty value failed with `bad uri: /graphql/main is missing scheme`.
 - An empty or blank `INFRAHUB_API_TOKEN` counts as unset, so the helper logs in with `INFRAHUB_USERNAME` and `INFRAHUB_PASSWORD`. Before, it sent an empty `X-INFRAHUB-KEY` header and did not log in.
 - An empty `INFRAHUB_USERNAME` or `INFRAHUB_PASSWORD` counts as unset. If both are empty and there is no token, the helper sends the query without a login. Before, if `INFRAHUB_API_TOKEN` was not set, it sent a login with the empty values.
+- The helper removes the spaces around the address. Before, a space after the address failed with `http: invalid uri character`.
 - If the address does not start with `http://` or `https://`, the helper stops with `The Infrahub address must start with http:// or https://`. Before, `infrahub:8000` failed with `http: invalid format`, and the error for `//user:password@host` showed the password.
 
 ## [0.3.5] - 2026-12-04
