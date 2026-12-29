@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use graphql_client::GraphQLQuery;
+use regex::Regex;
 use serde::Deserialize;
 
 #[derive(GraphQLQuery)]
@@ -288,6 +289,8 @@ fn send_with_retry(
     url: &str,
     send: impl Fn() -> Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
+    // The address can hold `user:password@`, which must not go in the retry line.
+    let url = Regex::new("://[^/]*@").unwrap().replace(url, "://");
     let mut retries = 0;
     loop {
         let resp = send().map_err(|e| e.to_string())?;

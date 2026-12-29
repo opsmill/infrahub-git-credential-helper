@@ -4,7 +4,7 @@
 
 ### Changed
 
-- If Infrahub answers HTTP 429, the helper sends the login or the query again, up to 10 times, as the SDK does. Before each retry, it waits for the `Retry-After` seconds (1 second without a number, 60 at most) and prints `Rate limited (HTTP 429) on <url>, retry <n> in <seconds>s` to stderr. Before, it stopped at once with `http status: 429`.
+- If Infrahub answers HTTP 429, the helper sends the login or the query again, up to 10 times, as the SDK does. Before each retry, it waits for the `Retry-After` seconds (1 second without a number, 60 at most) and prints `Rate limited (HTTP 429) on <url>, retry <n> in <seconds>s` to stderr. If the address holds `user:password@`, the line does not show it. Before, the helper stopped at once with `http status: 429`.
 
 ### Fixed
 

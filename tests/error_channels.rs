@@ -55,7 +55,10 @@ fn credential_prints_retries_to_stderr() {
     helper
         .args(["get", "protocol=https\nhost=x\npath=repo"])
         .env_clear()
-        .env("INFRAHUB_INTERNAL_ADDRESS", format!("http://{server}"));
+        .env(
+            "INFRAHUB_INTERNAL_ADDRESS",
+            format!("http://bob:p@ss@{server}"),
+        );
     let output = helper.output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert_eq!(
