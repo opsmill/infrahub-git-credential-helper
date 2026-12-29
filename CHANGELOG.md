@@ -5,11 +5,13 @@
 ### Changed
 
 - If Infrahub answers HTTP 429, the helper sends the login or the query again, up to 10 times, as the SDK does. Before each retry, it waits for the `Retry-After` seconds (1 second without a number, 60 at most) and prints `Rate limited (HTTP 429) on <url>, retry <n> in <seconds>s` to stderr. If the address holds `user:password@`, the line does not show it. Before, the helper stopped at once with `http status: 429`.
+- If there is no token and only one of `INFRAHUB_USERNAME` and `INFRAHUB_PASSWORD` has a value, the helper stops with `INFRAHUB_USERNAME and INFRAHUB_PASSWORD must both have a value`. The SDK also refuses this. Before, if the other variable was not set, the helper sent the query without a login and did not show a message.
 
 ### Fixed
 
 - A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address` from the config file. Before, an empty value failed with `bad uri: /graphql/main is missing scheme`.
-- An empty `INFRAHUB_API_TOKEN` counts as unset, as in the SDK, so the helper logs in with `INFRAHUB_USERNAME` and `INFRAHUB_PASSWORD`. Before, it sent an empty `X-INFRAHUB-KEY` header and did not log in. An empty username or password does not count as unset: if all three variables are set but empty, the login now fails, as the Python helper does. Before, the helper sent the query, and Infrahub treated it as a query without a key.
+- An empty `INFRAHUB_API_TOKEN` counts as unset, as in the SDK, so the helper logs in with `INFRAHUB_USERNAME` and `INFRAHUB_PASSWORD`. Before, it sent an empty `X-INFRAHUB-KEY` header and did not log in.
+- An empty `INFRAHUB_USERNAME` or `INFRAHUB_PASSWORD` counts as unset. If both are empty and there is no token, the helper sends the query without a login. Before, if `INFRAHUB_API_TOKEN` was not set, it sent a login with the empty values.
 - If the address does not start with `http://` or `https://`, the helper stops with `The Infrahub address must start with http:// or https://`. Before, `infrahub:8000` failed with `http: invalid format`, and the error for `//user:password@host` showed the password.
 
 ## [0.3.5] - 2026-12-04

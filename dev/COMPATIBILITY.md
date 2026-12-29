@@ -29,7 +29,9 @@ Empty values:
 
 - A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address`.
 - An empty `INFRAHUB_API_TOKEN` counts as unset, as in the SDK.
-- An empty `INFRAHUB_USERNAME` or `INFRAHUB_PASSWORD` does not count as unset. If both variables are set and there is no token, the helper sends the login with the empty value, and Infrahub refuses it. The SDK rejects the empty value before it sends a request, so the Python helper also fails. To send the query without a login, do not set these variables.
+- An empty `INFRAHUB_USERNAME` or `INFRAHUB_PASSWORD` counts as unset. If both are empty and there is no token, the helper sends the query without a login. Known difference: the SDK refuses these values with `String should have at least 1 character`, so the Python helper stops.
+
+If there is no token and only one of `INFRAHUB_USERNAME` and `INFRAHUB_PASSWORD` has a value, the helper stops before it sends a request, as the SDK does.
 
 ## TLS settings
 

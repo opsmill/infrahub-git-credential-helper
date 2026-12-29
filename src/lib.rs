@@ -136,14 +136,22 @@ impl InfrahubConfig {
             }
         };
 
+        // Do not use `setting` here: a password can be made of spaces.
+        let credential = |name| env::var(name).ok().filter(|v| !v.is_empty());
+        let api_token = credential("INFRAHUB_API_TOKEN");
+        let username = credential("INFRAHUB_USERNAME");
+        let password = credential("INFRAHUB_PASSWORD");
+        if api_token.is_none() && username.is_some() != password.is_some() {
+            return Err(
+                "INFRAHUB_USERNAME and INFRAHUB_PASSWORD must both have a value".to_string(),
+            );
+        }
+
         Ok(Self {
             address,
-            // The SDK skips only an empty token, not one made of spaces.
-            api_token: env::var("INFRAHUB_API_TOKEN")
-                .ok()
-                .filter(|v| !v.is_empty()),
-            username: env::var("INFRAHUB_USERNAME").ok(),
-            password: env::var("INFRAHUB_PASSWORD").ok(),
+            api_token,
+            username,
+            password,
             timeout: env::var("INFRAHUB_TIMEOUT")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -544,7 +552,7 @@ mod tests {
             assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 30);
         }
 
-        // Only an empty token counts as unset. An empty username or password makes the login fail.
+        // An empty value counts as unset, but a password can be made of spaces.
         let vars = [
             ("INFRAHUB_API_TOKEN", ""),
             ("INFRAHUB_USERNAME", ""),
@@ -552,12 +560,30 @@ mod tests {
         ];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
         assert_eq!(config.api_token, None);
-        assert_eq!(config.username.as_deref(), Some(""));
-        assert_eq!(config.password.as_deref(), Some(""));
-        let vars = [("INFRAHUB_API_TOKEN", "  "), ("INFRAHUB_PASSWORD", "  ")];
+        assert_eq!(config.username, None);
+        assert_eq!(config.password, None);
+        let username = ("INFRAHUB_USERNAME", "admin");
+        let vars = [
+            ("INFRAHUB_API_TOKEN", "  "),
+            username,
+            ("INFRAHUB_PASSWORD", "  "),
+        ];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
         assert_eq!(config.api_token.as_deref(), Some("  "));
         assert_eq!(config.password.as_deref(), Some("  "));
+
+        // Half of a login is an error, unless there is a token.
+        for vars in [
+            &[username][..],
+            &[username, ("INFRAHUB_PASSWORD", "")],
+            &[("INFRAHUB_PASSWORD", "infrahub")],
+        ] {
+            let err = load_config(vars, TOML_ADDRESS).err();
+            let expected = "INFRAHUB_USERNAME and INFRAHUB_PASSWORD must both have a value";
+            assert_eq!(err.as_deref(), Some(expected), "{vars:?}");
+        }
+        let vars = [("INFRAHUB_API_TOKEN", "secret123"), username];
+        assert!(load_config(&vars, TOML_ADDRESS).is_ok());
     }
 
     #[test]
@@ -989,11 +1015,6 @@ mod tests {
             (
                 Some(("INFRAHUB_DEFAULT_BRANCH", "")),
                 "POST /graphql HTTP/1.1",
-            ),
-            // A username without a password does not log in.
-            (
-                Some(("INFRAHUB_USERNAME", "admin")),
-                "POST /graphql/main HTTP/1.1",
             ),
         ] {
             let requests = fetch_requests(var.as_slice(), vec![ok(success_response())]);
