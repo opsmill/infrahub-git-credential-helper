@@ -87,6 +87,10 @@ impl InfrahubConfig {
             .ok_or(
                 "No Infrahub server address configured. Set INFRAHUB_INTERNAL_ADDRESS or configure [main].internal_address in config file.",
             )?;
+        // Without a scheme, the error of ureq can show the full address, which can hold a password.
+        if !Regex::new("(?i)^https?://").unwrap().is_match(&address) {
+            return Err("The Infrahub address must start with http:// or https://".to_string());
+        }
 
         let http_insecure = bool_setting(
             setting(
@@ -294,13 +298,7 @@ fn send_with_retry(
     let url = Regex::new("://[^/]*@").unwrap().replace(url, "://");
     let mut retries = 0;
     loop {
-        let resp = send().map_err(|e| match e {
-            // The text of ureq shows the full address, which can hold a password.
-            ureq::Error::BadUri(_) => {
-                "bad uri: the Infrahub address must start with http:// or https://".to_string()
-            }
-            e => e.to_string(),
-        })?;
+        let resp = send().map_err(|e| e.to_string())?;
         let status = resp.status();
         if status == ureq::http::StatusCode::TOO_MANY_REQUESTS && retries < 10 {
             retries += 1;
@@ -499,12 +497,17 @@ mod tests {
 
     #[test]
     fn config_address_from_env_then_toml() {
-        let vars = [("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")];
+        let vars = [("INFRAHUB_INTERNAL_ADDRESS", "HTTP://env:8000")];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
-        assert_eq!(config.address, "http://env:8000");
+        assert_eq!(config.address, "HTTP://env:8000");
         for vars in [&[][..], &[("INFRAHUB_INTERNAL_ADDRESS", "  ")]] {
             let config = load_config(vars, TOML_ADDRESS).unwrap();
             assert_eq!(config.address, "http://toml:9000");
+        }
+        for address in ["infrahub:8000", "//bob:s3cret@infrahub", "ftp://infrahub"] {
+            let err = load_config(&[("INFRAHUB_INTERNAL_ADDRESS", address)], "").err();
+            let expected = "The Infrahub address must start with http:// or https://";
+            assert_eq!(err.as_deref(), Some(expected), "{address}");
         }
 
         set_env(&[]);
@@ -1123,12 +1126,6 @@ mod tests {
             (&[][..], vec![rate_limited(); 11], "http status: 429", 11),
             (&[][..], vec![denied.clone()], "http status: 401", 1),
             (&[][..], vec![unavailable], "http status: 503", 1),
-            (
-                &[("INFRAHUB_INTERNAL_ADDRESS", "//bob:s3cret@infrahub")],
-                vec![],
-                "bad uri: the Infrahub address must start with http:// or https://",
-                0,
-            ),
             (
                 &login[..],
                 vec![denied],
