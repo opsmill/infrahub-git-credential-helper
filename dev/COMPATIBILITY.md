@@ -25,6 +25,12 @@ Do not unify these channels.
 
 Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fields). The address comes only from `INFRAHUB_INTERNAL_ADDRESS` or `[main].internal_address`, as in the Python helper. The helper does not read the SDK's `INFRAHUB_ADDRESS`.
 
+Empty values:
+
+- A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address`.
+- An empty `INFRAHUB_API_TOKEN` counts as unset, as in the SDK.
+- An empty `INFRAHUB_USERNAME` or `INFRAHUB_PASSWORD` does not count as unset. If both variables are set and there is no token, the helper sends the login with the empty value, and Infrahub refuses it. The SDK rejects the empty value before it sends a request, so the Python helper also fails. To send the query without a login, do not set these variables.
+
 ## TLS settings
 
 The Python helper builds its TLS context from Infrahub's settings (`backend/infrahub/git_credential/client.py` and `backend/infrahub/tls/context_builder.py` in `opsmill/infrahub`). The helper uses the same order. The first rule that applies wins:
