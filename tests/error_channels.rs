@@ -75,5 +75,5 @@ fn credential_prints_retries_to_stderr() {
     // The helper continues when nobody reads stderr.
     let (_, unread) = std::io::pipe().unwrap();
     let output = helper.stderr(unread).output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.stdout, b"http status: 429\n", "{output:?}");
 }
