@@ -294,7 +294,13 @@ fn send_with_retry(
     let url = Regex::new("://[^/]*@").unwrap().replace(url, "://");
     let mut retries = 0;
     loop {
-        let resp = send().map_err(|e| e.to_string())?;
+        let resp = send().map_err(|e| match e {
+            // The text of ureq shows the full address, which can hold a password.
+            ureq::Error::BadUri(_) => {
+                "bad uri: the Infrahub address must start with http:// or https://".to_string()
+            }
+            e => e.to_string(),
+        })?;
         let status = resp.status();
         if status == ureq::http::StatusCode::TOO_MANY_REQUESTS && retries < 10 {
             retries += 1;
@@ -1117,6 +1123,12 @@ mod tests {
             (&[][..], vec![rate_limited(); 11], "http status: 429", 11),
             (&[][..], vec![denied.clone()], "http status: 401", 1),
             (&[][..], vec![unavailable], "http status: 503", 1),
+            (
+                &[("INFRAHUB_INTERNAL_ADDRESS", "//bob:s3cret@infrahub")],
+                vec![],
+                "bad uri: the Infrahub address must start with http:// or https://",
+                0,
+            ),
             (
                 &login[..],
                 vec![denied],
