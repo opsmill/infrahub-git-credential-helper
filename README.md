@@ -38,6 +38,8 @@ Configuration is resolved in the following order:
 | Skip TLS verification (SDK, fallback) | `INFRAHUB_TLS_INSECURE` | - | `false` |
 | Custom CA certificate (SDK, fallback) | `INFRAHUB_TLS_CA_FILE` | - | None |
 
+`INFRAHUB_TIMEOUT` applies to each request. If Infrahub answers HTTP 429, the helper waits and sends the request again, up to 10 times. These waits are not part of the timeout. See `dev/COMPATIBILITY.md`.
+
 TLS verification uses the first rule that applies:
 
 1. If `http.tls_insecure` is true, the helper does not verify certificates.
@@ -47,6 +49,8 @@ TLS verification uses the first rule that applies:
 5. The system trust store. On Linux, `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the default locations. If the store is empty, TLS requests fail.
 
 These are the settings that Infrahub uses for its own HTTP clients. A CA bundle replaces the system trust store. A value that contains `-----BEGIN ` is PEM text, else it is a file path. Booleans accept `true`/`false`, `1`/`0`, `yes`/`no` and `on`/`off`, in any case.
+
+The helper refuses a server certificate that has `CA:TRUE`, also when the CA bundle is the same file. Python accepts it. See `dev/COMPATIBILITY.md` for the error and an `openssl` command that makes a certificate that both accept.
 
 `INFRAHUB_PROXY` applies to every request. Without it, the helper selects the proxy by the scheme of the Infrahub address, like httpx:
 

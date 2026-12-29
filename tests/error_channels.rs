@@ -1,5 +1,6 @@
 // Each binary prints its errors on the same channel as the Python helper. See dev/COMPATIBILITY.md.
 
+use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 fn run(bin: &str, args: &[&str]) -> Output {
@@ -35,4 +36,41 @@ fn askpass_prints_errors_to_stderr() {
         "{output:?}"
     );
     assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn credential_prints_retries_to_stderr() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let reply = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(reply.as_bytes()).unwrap();
+            // A close before the end of the request can drop the reply.
+            std::io::copy(&mut stream, &mut std::io::sink()).ok();
+        }
+    });
+
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_infrahub-git-credential"));
+    helper
+        .args(["get", "protocol=https\nhost=x\npath=repo"])
+        .env_clear();
+    let lines: String = (1..=10)
+        .map(|n| {
+            format!("Rate limited (HTTP 429) on http://{server}/graphql/main, retry {n} in 0.00s\n")
+        })
+        .collect();
+    for user_info in ["bob:p@ss", "token"] {
+        let address = format!("http://{user_info}@{server}");
+        helper.env("INFRAHUB_INTERNAL_ADDRESS", address);
+        let output = helper.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.stdout, b"http status: 429\n", "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), lines);
+    }
+
+    // The helper continues when nobody reads stderr.
+    let (_, unread) = std::io::pipe().unwrap();
+    let output = helper.stderr(unread).output().unwrap();
+    assert_eq!(output.stdout, b"http status: 429\n", "{output:?}");
 }
