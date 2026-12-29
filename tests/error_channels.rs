@@ -71,4 +71,9 @@ fn credential_prints_retries_to_stderr() {
         })
         .collect();
     assert_eq!(String::from_utf8_lossy(&output.stderr), lines);
+
+    // The helper continues when nobody reads stderr.
+    let (_, unread) = std::io::pipe().unwrap();
+    let output = helper.stderr(unread).output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
 }

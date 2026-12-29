@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -300,7 +301,9 @@ fn send_with_retry(
             let retry_after = resp.headers().get(ureq::http::header::RETRY_AFTER);
             let wait = retry_wait(retry_after.and_then(|v| v.to_str().ok()));
             // The SDK logs the same line to stderr. Git reads only stdout.
-            eprintln!(
+            // `eprintln!` panics when nobody reads stderr.
+            let _ = writeln!(
+                std::io::stderr(),
                 "Rate limited (HTTP 429) on {url}, retry {retries} in {:.2}s",
                 wait.as_secs_f64()
             );
