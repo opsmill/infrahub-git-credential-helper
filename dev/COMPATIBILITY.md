@@ -28,7 +28,7 @@ Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fiel
 Empty values:
 
 - A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address`.
-- An empty `INFRAHUB_API_TOKEN` counts as unset, as in the SDK.
+- A blank `INFRAHUB_API_TOKEN` counts as unset. Known difference: the SDK skips only an empty token. It keeps a token made only of spaces, and then the Python helper stops with an error.
 - An empty `INFRAHUB_USERNAME` or `INFRAHUB_PASSWORD` counts as unset. If both are empty and there is no token, the helper sends the query without a login. Known difference: the SDK refuses these values with `String should have at least 1 character`, so the Python helper stops.
 
 If there is no token and only one of `INFRAHUB_USERNAME` and `INFRAHUB_PASSWORD` has a value, the helper stops before it sends a request, as the SDK does.

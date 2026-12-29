@@ -136,9 +136,9 @@ impl InfrahubConfig {
             }
         };
 
+        let api_token = setting("INFRAHUB_API_TOKEN", None);
         // Do not use `setting` here: a password can be made of spaces.
         let credential = |name| env::var(name).ok().filter(|v| !v.is_empty());
-        let api_token = credential("INFRAHUB_API_TOKEN");
         let username = credential("INFRAHUB_USERNAME");
         let password = credential("INFRAHUB_PASSWORD");
         if api_token.is_none() && username.is_some() != password.is_some() {
@@ -552,7 +552,7 @@ mod tests {
             assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 30);
         }
 
-        // An empty value counts as unset, but a password can be made of spaces.
+        // An empty value or a blank token counts as unset, but a password can be made of spaces.
         let vars = [
             ("INFRAHUB_API_TOKEN", ""),
             ("INFRAHUB_USERNAME", ""),
@@ -569,7 +569,7 @@ mod tests {
             ("INFRAHUB_PASSWORD", "  "),
         ];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
-        assert_eq!(config.api_token.as_deref(), Some("  "));
+        assert_eq!(config.api_token, None);
         assert_eq!(config.password.as_deref(), Some("  "));
 
         // Half of a login is an error, unless there is a token.
