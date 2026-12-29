@@ -1141,6 +1141,7 @@ mod tests {
             json!({"errors": [{"message": "denied"}]}),
         );
         let unavailable = ("503 Service Unavailable", "", json!({}));
+        let bad_redirect = ("302 Found", "Location: ftp://other\r\n", json!({}));
         let login = [
             ("INFRAHUB_USERNAME", "admin"),
             ("INFRAHUB_PASSWORD", "pass"),
@@ -1150,6 +1151,13 @@ mod tests {
             (&[][..], vec![rate_limited(); 11], "http status: 429", 11),
             (&[][..], vec![denied.clone()], "http status: 401", 1),
             (&[][..], vec![unavailable], "http status: 503", 1),
+            // The text of a request error must reach the user.
+            (
+                &[][..],
+                vec![bad_redirect],
+                "bad uri: unknown scheme: ftp",
+                1,
+            ),
             (
                 &login[..],
                 vec![denied],
