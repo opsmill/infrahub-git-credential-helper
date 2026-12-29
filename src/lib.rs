@@ -138,10 +138,9 @@ impl InfrahubConfig {
         };
 
         let api_token = setting("INFRAHUB_API_TOKEN", None);
+        let username = setting("INFRAHUB_USERNAME", None);
         // Do not use `setting` here: a password can be made of spaces.
-        let credential = |name| env::var(name).ok().filter(|v| !v.is_empty());
-        let username = credential("INFRAHUB_USERNAME");
-        let password = credential("INFRAHUB_PASSWORD");
+        let password = env::var("INFRAHUB_PASSWORD").ok().filter(|v| !v.is_empty());
         if api_token.is_none() && username.is_some() != password.is_some() {
             return Err(
                 "INFRAHUB_USERNAME and INFRAHUB_PASSWORD must both have a value".to_string(),
@@ -555,7 +554,7 @@ mod tests {
             assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 30);
         }
 
-        // An empty value or a blank token counts as unset, but a password can be made of spaces.
+        // A blank value counts as unset, but a password can be made of spaces.
         let vars = [
             ("INFRAHUB_API_TOKEN", ""),
             ("INFRAHUB_USERNAME", ""),
@@ -580,6 +579,10 @@ mod tests {
             &[username][..],
             &[username, ("INFRAHUB_PASSWORD", "")],
             &[("INFRAHUB_PASSWORD", "infrahub")],
+            &[
+                ("INFRAHUB_USERNAME", "  "),
+                ("INFRAHUB_PASSWORD", "infrahub"),
+            ],
         ] {
             let err = load_config(vars, TOML_ADDRESS).err();
             let expected = "INFRAHUB_USERNAME and INFRAHUB_PASSWORD must both have a value";
