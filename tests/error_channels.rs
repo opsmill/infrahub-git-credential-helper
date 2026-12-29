@@ -54,23 +54,20 @@ fn credential_prints_retries_to_stderr() {
     let mut helper = Command::new(env!("CARGO_BIN_EXE_infrahub-git-credential"));
     helper
         .args(["get", "protocol=https\nhost=x\npath=repo"])
-        .env_clear()
-        .env(
-            "INFRAHUB_INTERNAL_ADDRESS",
-            format!("http://bob:p@ss@{server}"),
-        );
-    let output = helper.output().unwrap();
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "http status: 429\n"
-    );
+        .env_clear();
     let lines: String = (1..=10)
         .map(|n| {
             format!("Rate limited (HTTP 429) on http://{server}/graphql/main, retry {n} in 0.00s\n")
         })
         .collect();
-    assert_eq!(String::from_utf8_lossy(&output.stderr), lines);
+    for user_info in ["bob:p@ss", "token"] {
+        let address = format!("http://{user_info}@{server}");
+        helper.env("INFRAHUB_INTERNAL_ADDRESS", address);
+        let output = helper.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.stdout, b"http status: 429\n", "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), lines);
+    }
 
     // The helper continues when nobody reads stderr.
     let (_, unread) = std::io::pipe().unwrap();
