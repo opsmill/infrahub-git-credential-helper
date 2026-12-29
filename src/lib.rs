@@ -514,7 +514,7 @@ mod tests {
             let config = load_config(vars, TOML_ADDRESS).unwrap();
             assert_eq!(config.address, "http://toml:9000");
         }
-        for address in ["infrahub:8000", "//bob:s3cret@infrahub", "ftp://infrahub"] {
+        for address in ["infrahub:8000", "//bob:s3cret@infrahub", "xhttp://infrahub"] {
             let err = load_config(&[("INFRAHUB_INTERNAL_ADDRESS", address)], "").err();
             let expected = "The Infrahub address must start with http:// or https://";
             assert_eq!(err.as_deref(), Some(expected), "{address}");
