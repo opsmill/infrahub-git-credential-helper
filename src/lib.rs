@@ -496,7 +496,7 @@ mod tests {
         let vars = [("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
         assert_eq!(config.address, "http://env:8000");
-        for vars in [&[][..], &[("INFRAHUB_INTERNAL_ADDRESS", "")]] {
+        for vars in [&[][..], &[("INFRAHUB_INTERNAL_ADDRESS", "  ")]] {
             let config = load_config(vars, TOML_ADDRESS).unwrap();
             assert_eq!(config.address, "http://toml:9000");
         }
@@ -545,8 +545,10 @@ mod tests {
         assert_eq!(config.api_token, None);
         assert_eq!(config.username.as_deref(), Some(""));
         assert_eq!(config.password.as_deref(), Some(""));
-        let config = load_config(&[("INFRAHUB_API_TOKEN", "  ")], TOML_ADDRESS).unwrap();
+        let vars = [("INFRAHUB_API_TOKEN", "  "), ("INFRAHUB_PASSWORD", "  ")];
+        let config = load_config(&vars, TOML_ADDRESS).unwrap();
         assert_eq!(config.api_token.as_deref(), Some("  "));
+        assert_eq!(config.password.as_deref(), Some("  "));
     }
 
     #[test]
