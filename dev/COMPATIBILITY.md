@@ -98,7 +98,7 @@ Rules that match Python:
 - An empty value counts as unset.
 - `NO_PROXY` (or `no_proxy`) applies to the proxies from rules 2 and 3. The helper trims the spaces around each entry.
 
-The helper does not read `INFRAHUB_PROXY_MOUNTS_HTTP` and `INFRAHUB_PROXY_MOUNTS_HTTPS`. In the SDK, they set one proxy for each scheme when `INFRAHUB_PROXY` is unset, and if only one is set, the other scheme connects directly. The helper sends all its requests to the one Infrahub address, so use `INFRAHUB_PROXY` instead.
+The helper does not read `INFRAHUB_PROXY_MOUNTS_HTTP` and `INFRAHUB_PROXY_MOUNTS_HTTPS`. In the SDK, they set one proxy for each scheme when `INFRAHUB_PROXY` is unset, and if only one is set, the other scheme connects directly. The helper sends all its requests to the one Infrahub address, so use `INFRAHUB_PROXY` instead, and remove the two `INFRAHUB_PROXY_MOUNTS_*` variables. If both kinds are set, the SDK refuses its config with `'proxy' and 'proxy_mounts' are mutually exclusive`, also in the Infrahub worker.
 
 Known difference: `ureq` matches `NO_PROXY` entries in its own way. `example.com` matches only `example.com`. In httpx, it also matches `sub.example.com`. To match the subdomains in both, use `.example.com`.
 
