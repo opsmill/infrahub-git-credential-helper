@@ -4,9 +4,8 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-fn run(bin: &str, args: &[&str], stdin: &str) -> Output {
-    let mut child = Command::new(bin)
-        .args(args)
+fn run(helper: &mut Command, stdin: &str) -> Output {
+    let mut child = helper
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -44,43 +43,47 @@ fn credential_goes_to_stdout() {
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     ));
-    let config = std::env::temp_dir().join(format!("infrahub-test-{}.toml", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("infrahub-test-output-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("infrahub.toml");
     let toml = format!("[main]\ninternal_address = \"http://{server}\"\n");
     std::fs::write(&config, toml).unwrap();
 
     let credential = env!("CARGO_BIN_EXE_infrahub-git-credential");
     let askpass = env!("CARGO_BIN_EXE_infrahub-git-askpass");
-    for (bin, args, expected) in [
+    for (bin, arg, stdin, expected) in [
         (
             credential,
-            &["get", "protocol=https\nhost=x\npath=repo"][..],
+            "get",
+            "protocol=https\nhost=x\npath=repo\n",
             "username=myuser\npassword=mypass\n",
         ),
-        (askpass, &["Username for 'https://x/repo': "], "myuser\n"),
-        (askpass, &["Password for 'https://me@x/repo': "], "mypass\n"),
+        (askpass, "Username for 'https://x/repo': ", "", "myuser\n"),
+        (
+            askpass,
+            "Password for 'https://me@x/repo': ",
+            "",
+            "mypass\n",
+        ),
     ] {
-        let mut helper = Command::new(bin);
-        helper
-            .args(args)
-            .env_clear()
-            .env("INFRAHUB_CONFIG", &config);
-        let output = helper.output().unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            expected,
-            "{output:?}"
-        );
+        let mut from_variable = Command::new(bin);
+        from_variable.env_clear().env("INFRAHUB_CONFIG", &config);
+        let mut from_folder = Command::new(bin);
+        from_folder.env_clear().current_dir(&dir);
+        for mut helper in [from_variable, from_folder] {
+            let output = run(helper.arg(arg), stdin);
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            assert_eq!(output.stdout, expected.as_bytes(), "{output:?}");
+            assert!(output.stderr.is_empty(), "{output:?}");
+        }
     }
-    std::fs::remove_file(&config).ok();
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn credential_prints_errors_to_stdout() {
-    let output = run(
-        env!("CARGO_BIN_EXE_infrahub-git-credential"),
-        &["get", "protocol=https\nhost=x"],
-        "",
-    );
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_infrahub-git-credential"));
+    let output = run(helper.args(["get", "protocol=https\nhost=x"]), "");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("usehttppath"), "{output:?}");
@@ -89,11 +92,8 @@ fn credential_prints_errors_to_stdout() {
 
 #[test]
 fn askpass_prints_errors_to_stderr() {
-    let output = run(
-        env!("CARGO_BIN_EXE_infrahub-git-askpass"),
-        &["Enter passphrase"],
-        "",
-    );
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_infrahub-git-askpass"));
+    let output = run(helper.arg("Enter passphrase"), "");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
@@ -137,7 +137,8 @@ fn store_and_erase_print_nothing() {
     for action in ["store", "erase"] {
         // Git sends the input on stdin. The Python tests send it as an argument.
         for (args, stdin) in [(vec![action, input], ""), (vec![action], input)] {
-            let output = run(env!("CARGO_BIN_EXE_infrahub-git-credential"), &args, stdin);
+            let mut helper = Command::new(env!("CARGO_BIN_EXE_infrahub-git-credential"));
+            let output = run(helper.args(&args), stdin);
             assert_eq!(output.status.code(), Some(0), "{args:?} {output:?}");
             assert!(output.stdout.is_empty(), "{args:?} {output:?}");
             assert!(output.stderr.is_empty(), "{args:?} {output:?}");
