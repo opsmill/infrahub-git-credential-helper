@@ -131,7 +131,7 @@ The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `mai
 
 ## Timeout
 
-`INFRAHUB_TIMEOUT` has the default of the SDK, 60 seconds. The SDK applies it to each phase of a request (read, write and the wait for a free connection), and connects with `INFRAHUB_CONNECT_TIMEOUT` (default 10 seconds, at most `INFRAHUB_TIMEOUT`). The helper applies `INFRAHUB_TIMEOUT` to the whole request, from the connect to the end of the response. It also stops the connect after `INFRAHUB_CONNECT_TIMEOUT`, with the default and the maximum of the SDK. The connect includes TCP, the proxy and the TLS handshake.
+`INFRAHUB_TIMEOUT` has the default of the SDK, 60 seconds. The SDK applies it to each phase of a request (read, write and the wait for a free connection), and connects with `INFRAHUB_CONNECT_TIMEOUT` (default 10 seconds, at most `INFRAHUB_TIMEOUT`). The helper applies `INFRAHUB_TIMEOUT` to the whole request, from the connect to the end of the response. It also stops the connect after `INFRAHUB_CONNECT_TIMEOUT`, with the default and the maximum of the SDK.
 
 Both values are a whole number of seconds, 1 or more. As in the SDK, `3.0`, `1_000` and spaces around the number are valid. With a value such as `30s` or `2.5`, the helper stops before it sends a request, as the SDK does.
 
@@ -139,7 +139,7 @@ Known differences:
 
 - A blank value counts as unset. The SDK refuses it.
 - The helper refuses `0` and negative values. The SDK accepts them for `INFRAHUB_TIMEOUT`, but then its requests fail.
-- Behind an HTTP proxy, the connect limit of the helper also covers the wait for the answer of the proxy to `CONNECT`. The SDK waits for that answer up to `INFRAHUB_TIMEOUT`. So if the proxy answers after more than 10 seconds, the SDK works and the helper fails with `timeout: connect`. To fix this, set `INFRAHUB_CONNECT_TIMEOUT` to a longer time than the proxy needs.
+- The helper applies the connect limit to three steps together: TCP, the answer of an HTTP proxy to `CONNECT`, and the TLS handshake. The SDK applies the full limit to TCP and again to TLS, and waits for the answer of the proxy up to `INFRAHUB_TIMEOUT`. So a slow proxy or a slow TLS handshake can work in the SDK and fail in the helper with `timeout: connect`. To fix this, set a longer `INFRAHUB_CONNECT_TIMEOUT`.
 
 ## Errors from the config file and from GraphQL
 
