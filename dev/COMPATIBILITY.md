@@ -139,7 +139,7 @@ Known differences:
 
 - A blank value counts as unset. The SDK refuses it.
 - The helper refuses `0` and negative values. The SDK accepts them for `INFRAHUB_TIMEOUT`, but then its requests fail.
-- The helper applies the connect limit to three steps together: TCP, the answer of an HTTP proxy to `CONNECT`, and the TLS handshake. The SDK applies the full limit to TCP and again to TLS, and waits for the answer of the proxy up to `INFRAHUB_TIMEOUT`. If the host name has several addresses, the helper shares the limit between them, and the SDK applies the full limit to each address. So a slow proxy, a slow TLS handshake or an address that does not answer can work in the SDK and fail in the helper with `timeout: connect`. To fix this, set a longer `INFRAHUB_CONNECT_TIMEOUT`.
+- With an `https://` address, the helper applies the connect limit to three steps together: TCP, the answer of an HTTP proxy to `CONNECT`, and the TLS handshake. With an `http://` address and a proxy, each step and each part of the proxy answer has the full limit. The limit also covers the DNS lookup of the proxy host. The SDK applies the full limit to TCP and again to TLS, and waits for the answer of the proxy up to `INFRAHUB_TIMEOUT`. If the host name has several addresses, the helper shares the limit between them, and the SDK applies the full limit to each address. So a slow proxy, a slow TLS handshake or an address that does not answer can work in the SDK and fail in the helper with `timeout: connect`. To fix this, set a longer `INFRAHUB_CONNECT_TIMEOUT`.
 
 ## Errors from the config file and from GraphQL
 
