@@ -705,6 +705,8 @@ mod tests {
         assert_tls(&[], "[http]\ntls_insecure = true\n", Tls::Insecure);
         // 2. http.tls_ca_bundle, then 3. tls.ca_bundle, also from TOML when the address is in env.
         assert_tls(&[http_bundle, global_bundle], "", bundle("/ca/http.pem"));
+        let toml = "[http]\ntls_ca_bundle = \"/ca/http.pem\"\n";
+        assert_tls(&[], toml, bundle("/ca/http.pem"));
         let vars = [("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")];
         let toml = "[tls]\nca_bundle = \"/ca/global.pem\"\n";
         assert_tls(&vars, toml, bundle("/ca/global.pem"));

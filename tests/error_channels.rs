@@ -17,6 +17,63 @@ fn run(bin: &str, args: &[&str], stdin: &str) -> Output {
     child.wait_with_output().unwrap()
 }
 
+/// Send `reply` to every connection.
+fn serve(reply: String) -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            stream.write_all(reply.as_bytes()).unwrap();
+            // A close before the end of the request can drop the reply.
+            std::io::copy(&mut stream, &mut std::io::sink()).ok();
+        }
+    });
+    address
+}
+
+#[test]
+fn credential_goes_to_stdout() {
+    let body = r#"{"data": {"CoreGenericRepository": {"edges": [{"node": {
+        "__typename": "CoreRepository", "id": "repo-1",
+        "credential": {"node": {
+            "__typename": "CorePasswordCredential", "id": "cred-1",
+            "username": {"value": "myuser"}, "password": {"value": "mypass"}
+        }}
+    }}]}}}"#;
+    let server = serve(format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    let config = std::env::temp_dir().join(format!("infrahub-test-{}.toml", std::process::id()));
+    let toml = format!("[main]\ninternal_address = \"http://{server}\"\n");
+    std::fs::write(&config, toml).unwrap();
+
+    let credential = env!("CARGO_BIN_EXE_infrahub-git-credential");
+    let askpass = env!("CARGO_BIN_EXE_infrahub-git-askpass");
+    for (bin, args, expected) in [
+        (
+            credential,
+            &["get", "protocol=https\nhost=x\npath=repo"][..],
+            "username=myuser\npassword=mypass\n",
+        ),
+        (askpass, &["Username for 'https://x/repo': "], "myuser\n"),
+        (askpass, &["Password for 'https://me@x/repo': "], "mypass\n"),
+    ] {
+        let mut helper = Command::new(bin);
+        helper
+            .args(args)
+            .env_clear()
+            .env("INFRAHUB_CONFIG", &config);
+        let output = helper.output().unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{output:?}"
+        );
+    }
+    std::fs::remove_file(&config).ok();
+}
+
 #[test]
 fn credential_prints_errors_to_stdout() {
     let output = run(
@@ -48,16 +105,7 @@ fn askpass_prints_errors_to_stderr() {
 
 #[test]
 fn credential_prints_retries_to_stderr() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let server = listener.local_addr().unwrap();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            let reply = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            stream.write_all(reply.as_bytes()).unwrap();
-            // A close before the end of the request can drop the reply.
-            std::io::copy(&mut stream, &mut std::io::sink()).ok();
-        }
-    });
+    let server = serve("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string());
 
     let mut helper = Command::new(env!("CARGO_BIN_EXE_infrahub-git-credential"));
     helper
