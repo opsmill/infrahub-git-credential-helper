@@ -150,5 +150,6 @@ Known differences:
   - Known difference: the helper does not read the SDK settings `INFRAHUB_RATE_LIMIT_RETRY_ENABLED`, `INFRAHUB_RATE_LIMIT_MAX_RETRIES`, `INFRAHUB_RATE_LIMIT_BACKOFF_BASE` and `INFRAHUB_RATE_LIMIT_BACKOFF_MAX`.
   - Known difference: if the address holds `user:password@`, the helper removes it from the line on stderr. The SDK prints it.
 - **Other HTTP status of 400 or higher.** The helper does not read the body of the response, and shows `http status: <code>`. For 401 and 403, the SDK raises `AuthenticationError` with the server messages.
+  - Known difference: the helper does not read `INFRAHUB_RETRY_ON_FAILURE`, which is off by default in the SDK. If it is on, the SDK sends the request again after a connection error, a timeout or HTTP 500, 502, 503 or 504, for 300 seconds by default (`max_retry_duration`). The helper stops at the first of these errors.
 
 The Python helper does not catch these exceptions, so it prints a traceback to stderr. The helper prints one line instead, on the same channel as its other errors: stdout for `infrahub-git-credential` and stderr for `infrahub-git-askpass` (see "Stdout vs stderr"). The exit code is 1 in both cases.
