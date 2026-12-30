@@ -2,8 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `INFRAHUB_CONNECT_TIMEOUT` sets the limit of the connect in seconds, as in the SDK. The default is 10.
+- `INFRAHUB_PRIORITY` sets the `X-Priority` header of the query, as in the SDK. The value is `high`, `medium` or `low`, in any case. A blank value counts as unset. Other values stop the helper with `Invalid value '<value>' for INFRAHUB_PRIORITY: expected high, medium or low.`
+
 ### Changed
 
+- The default of `INFRAHUB_TIMEOUT` is 60 seconds, as in the SDK. Before, it was 30 seconds. The connect stops after `INFRAHUB_CONNECT_TIMEOUT`, or after `INFRAHUB_TIMEOUT` if it is shorter. With an `https://` address, this limit covers TCP, the answer of an HTTP proxy to `CONNECT` and the TLS handshake together. The SDK applies it to TCP and to TLS separately, and not to the answer of the proxy. If the helper fails with `timeout: connect`, set a longer `INFRAHUB_CONNECT_TIMEOUT`.
+- If `INFRAHUB_TIMEOUT` or `INFRAHUB_CONNECT_TIMEOUT` is not a whole number of seconds, 1 or more, the helper stops with `Invalid value '<value>' for <variable>: expected a whole number of seconds, 1 or more.` The SDK also refuses a value such as `30s` or `2.5`. Before, with such a value in `INFRAHUB_TIMEOUT`, the helper used the default and did not show a message. A blank value still gives the default. The helper now reads `3.0`, `1_000` and spaces around the number, as the SDK does.
 - If Infrahub answers HTTP 429, the helper sends the login or the query again, up to 10 times, as the SDK does. Before each retry, it waits for the `Retry-After` seconds (1 second without a number, 60 at most) and prints `Rate limited (HTTP 429) on <url>, retry <n> in <seconds>s` to stderr. If the address holds `user:password@`, the line does not show it. Before, the helper stopped at once with `http status: 429`.
 - If there is no token and only one of `INFRAHUB_USERNAME` and `INFRAHUB_PASSWORD` has a value, the helper stops with `INFRAHUB_USERNAME and INFRAHUB_PASSWORD must both have a value`. The SDK also refuses this. Before, if the other variable was not set, the helper sent the query without a login and did not show a message.
 

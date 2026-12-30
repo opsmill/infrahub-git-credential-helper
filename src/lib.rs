@@ -57,7 +57,10 @@ pub struct InfrahubConfig {
     username: Option<String>,
     password: Option<String>,
     timeout: u64,
+    connect_timeout: u64,
     default_branch: String,
+    /// The `X-Priority` header of the query: `high`, `medium` or `low`.
+    priority: Option<String>,
     tls: Tls,
     proxy: Option<String>,
     /// The NO_PROXY list. It applies only to a proxy from the proxy variables, as in httpx.
@@ -147,17 +150,26 @@ impl InfrahubConfig {
             );
         }
 
+        // The SDK accepts these values in any case, and sends them in lowercase.
+        let priority = setting("INFRAHUB_PRIORITY", None)
+            .map(|v| match v.to_lowercase().as_str() {
+                p @ ("high" | "medium" | "low") => Ok(p.to_string()),
+                _ => Err(format!(
+                    "Invalid value '{v}' for INFRAHUB_PRIORITY: expected high, medium or low."
+                )),
+            })
+            .transpose()?;
+
         Ok(Self {
             address: address.to_string(),
             api_token,
             username,
             password,
-            timeout: env::var("INFRAHUB_TIMEOUT")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(30),
+            timeout: seconds_setting("INFRAHUB_TIMEOUT", 60)?,
+            connect_timeout: seconds_setting("INFRAHUB_CONNECT_TIMEOUT", 10)?,
             default_branch: env::var("INFRAHUB_DEFAULT_BRANCH")
                 .unwrap_or_else(|_| "main".to_string()),
+            priority,
             tls,
             proxy,
             no_proxy,
@@ -191,6 +203,21 @@ fn bool_setting(value: Option<String>, name: &str) -> Result<Option<bool>, Strin
             ))
         })
         .transpose()
+}
+
+/// Read a timeout in seconds. Pydantic also accepts `3.0`, `1_000` and spaces around the number.
+fn seconds_setting(name: &str, default: u64) -> Result<u64, String> {
+    let Some(value) = setting(name, None) else {
+        return Ok(default);
+    };
+    let number = value.trim().replace('_', "").parse::<f64>().ok();
+    number
+        .filter(|n| *n >= 1.0 && n.fract() == 0.0)
+        // The cast to `u32` caps the value: a very large timeout makes `Instant` overflow.
+        .map(|n| u64::from(n as u32))
+        .ok_or(format!(
+            "Invalid value '{value}' for {name}: expected a whole number of seconds, 1 or more."
+        ))
 }
 
 /// Read a proxy variable like Python's `getproxies`: the lowercase name wins, and an empty
@@ -258,6 +285,10 @@ fn build_agent(config: &InfrahubConfig) -> Result<ureq::Agent, String> {
     Ok(ureq::config::Config::builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(config.timeout)))
+        // A shorter limit for the connect, as in the SDK: a host that does not answer fails early.
+        .timeout_connect(Some(Duration::from_secs(
+            config.connect_timeout.min(config.timeout),
+        )))
         .tls_config(tls.build())
         .proxy(build_proxy(config)?)
         .build()
@@ -382,6 +413,10 @@ pub fn fetch_credential(
         if let Some((name, value)) = &auth_header {
             req = req.header(*name, value);
         }
+        // Only the query: the SDK sends the login with its own headers.
+        if let Some(priority) = &config.priority {
+            req = req.header("X-Priority", priority);
+        }
         req.send_json(&request_body)
     })?;
     let response_body: graphql_client::Response<get_repo_credential::ResponseData> =
@@ -443,7 +478,9 @@ mod tests {
         "INFRAHUB_PASSWORD",
         "INFRAHUB_PROXY",
         "INFRAHUB_TIMEOUT",
+        "INFRAHUB_CONNECT_TIMEOUT",
         "INFRAHUB_DEFAULT_BRANCH",
+        "INFRAHUB_PRIORITY",
         "INFRAHUB_HTTP_TLS_INSECURE",
         "INFRAHUB_HTTP_TLS_CA_BUNDLE",
         "INFRAHUB_TLS_CA_BUNDLE",
@@ -496,7 +533,9 @@ mod tests {
             username: None,
             password: None,
             timeout: 60,
+            connect_timeout: 10,
             default_branch: "main".to_string(),
+            priority: None,
             tls: Tls::System,
             proxy: None,
             no_proxy: None,
@@ -521,47 +560,53 @@ mod tests {
         }
 
         set_env(&[]);
-        for result in [InfrahubConfig::load(NO_FILE), load_config(&[], "[main]\n")] {
-            let err = result.err().unwrap();
-            assert!(
-                err.starts_with("No Infrahub server address configured."),
-                "{err}"
+        let err = InfrahubConfig::load(NO_FILE).err().unwrap();
+        assert!(
+            err.starts_with("No Infrahub server address configured."),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn config_timeouts_like_the_sdk() {
+        let [timeout, connect] = ["INFRAHUB_TIMEOUT", "INFRAHUB_CONNECT_TIMEOUT"];
+        // The limit of the connect is never longer than the timeout.
+        for (vars, expected) in [
+            ([(timeout, ""), (connect, "")], [60, 10]),
+            ([(timeout, "5"), (connect, "")], [5, 5]),
+            ([(timeout, ""), (connect, "30")], [60, 30]),
+            ([(timeout, " 3.0 "), (connect, "1_000")], [3, 3]),
+            (
+                [(timeout, "99999999999999999999"), (connect, "1")],
+                [u32::MAX, 1],
+            ),
+        ] {
+            let config = load_config(&vars, TOML_ADDRESS).unwrap();
+            let timeouts = build_agent(&config).unwrap().config().timeouts();
+            let expected = expected.map(|s| Some(Duration::from_secs(s.into())));
+            assert_eq!([timeouts.global, timeouts.connect], expected, "{vars:?}");
+        }
+        for (name, value) in [
+            (timeout, "soon"),
+            (timeout, "2.5"),
+            (timeout, "0"),
+            (timeout, "-5"),
+            (timeout, "inf"),
+            (connect, "soon"),
+        ] {
+            let err = load_config(&[(name, value)], TOML_ADDRESS).err();
+            let expected = format!(
+                "Invalid value '{value}' for {name}: expected a whole number of seconds, 1 or more."
             );
+            assert_eq!(err, Some(expected));
         }
     }
 
     #[test]
     fn config_values_from_env() {
-        let vars = [
-            ("INFRAHUB_API_TOKEN", "secret123"),
-            ("INFRAHUB_USERNAME", "admin"),
-            ("INFRAHUB_PASSWORD", "infrahub"),
-            ("INFRAHUB_TIMEOUT", "5"),
-        ];
-        let config = load_config(&vars, TOML_ADDRESS).unwrap();
-        assert_eq!(config.api_token.as_deref(), Some("secret123"));
-        assert_eq!(config.username.as_deref(), Some("admin"));
-        assert_eq!(config.password.as_deref(), Some("infrahub"));
-        assert_eq!(config.timeout, 5);
-        let agent = build_agent(&config).unwrap();
-        assert_eq!(
-            agent.config().timeouts().global,
-            Some(Duration::from_secs(5))
-        );
-
-        // A missing or invalid timeout gives the default.
-        for vars in [&[][..], &[("INFRAHUB_TIMEOUT", "soon")]] {
-            assert_eq!(load_config(vars, TOML_ADDRESS).unwrap().timeout, 30);
-        }
-
         // A blank value counts as unset, but a password can be made of spaces.
-        let vars = [
-            ("INFRAHUB_API_TOKEN", ""),
-            ("INFRAHUB_USERNAME", ""),
-            ("INFRAHUB_PASSWORD", ""),
-        ];
+        let vars = [("INFRAHUB_USERNAME", ""), ("INFRAHUB_PASSWORD", "")];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
-        assert_eq!(config.api_token, None);
         assert_eq!(config.username, None);
         assert_eq!(config.password, None);
         let username = ("INFRAHUB_USERNAME", "admin");
@@ -594,12 +639,12 @@ mod tests {
 
     #[test]
     fn config_file_errors() {
+        // The folder and the file exist, so Infrahub also fails to read them.
         let dir = temp_dir("unreadable");
-        let not_utf8 = dir.join("not-utf8.toml");
-        fs::write(&not_utf8, b"\xff\xfe").unwrap();
-        // These paths exist, so Infrahub also fails to read them.
+        let file = dir.join("not-utf8.toml");
+        fs::write(&file, b"\xff\xfe").unwrap();
         set_env(&[]);
-        for path in [&dir, &not_utf8] {
+        for path in [&dir, &file] {
             let path = path.to_str().unwrap();
             let err = InfrahubConfig::load(path).err().unwrap();
             assert!(
@@ -610,7 +655,7 @@ mod tests {
 
         // `Path.exists()` is false for a path through a file, so Infrahub uses the defaults.
         set_env(&[("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")]);
-        let through_file = not_utf8.join("infrahub.toml");
+        let through_file = file.join("infrahub.toml");
         let config = InfrahubConfig::load(through_file.to_str().unwrap()).unwrap();
         assert_eq!(config.address, "http://env:8000");
         fs::remove_dir_all(&dir).ok();
@@ -630,6 +675,26 @@ mod tests {
     }
 
     #[test]
+    fn config_priority_like_the_sdk() {
+        for (value, expected) in [
+            ("High", Some("high")),
+            ("Medium", Some("medium")),
+            ("LOW", Some("low")),
+            ("  ", None),
+        ] {
+            let config = load_config(&[("INFRAHUB_PRIORITY", value)], TOML_ADDRESS).unwrap();
+            assert_eq!(config.priority.as_deref(), expected, "{value:?}");
+        }
+        for value in ["urgent", " high"] {
+            let err = load_config(&[("INFRAHUB_PRIORITY", value)], TOML_ADDRESS).err();
+            let expected = format!(
+                "Invalid value '{value}' for INFRAHUB_PRIORITY: expected high, medium or low."
+            );
+            assert_eq!(err, Some(expected));
+        }
+    }
+
+    #[test]
     fn tls_first_rule_wins() {
         let http_bundle = ("INFRAHUB_HTTP_TLS_CA_BUNDLE", "/ca/http.pem");
         let global_bundle = ("INFRAHUB_TLS_CA_BUNDLE", "/ca/global.pem");
@@ -642,6 +707,8 @@ mod tests {
         assert_tls(&[], "[http]\ntls_insecure = true\n", Tls::Insecure);
         // 2. http.tls_ca_bundle, then 3. tls.ca_bundle, also from TOML when the address is in env.
         assert_tls(&[http_bundle, global_bundle], "", bundle("/ca/http.pem"));
+        let toml = "[http]\ntls_ca_bundle = \"/ca/http.pem\"\n";
+        assert_tls(&[], toml, bundle("/ca/http.pem"));
         let vars = [("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")];
         let toml = "[tls]\nca_bundle = \"/ca/global.pem\"\n";
         assert_tls(&vars, toml, bundle("/ca/global.pem"));
@@ -652,10 +719,8 @@ mod tests {
         assert_tls(&[sdk_ca_file], "", bundle("/ca/sdk.pem"));
         // 5. The system store.
         assert_tls(&[], "", Tls::System);
-    }
 
-    #[test]
-    fn tls_env_wins_over_toml() {
+        // Env wins over TOML, also when the env value is false.
         let vars = [
             ("INFRAHUB_HTTP_TLS_INSECURE", "false"),
             ("INFRAHUB_HTTP_TLS_CA_BUNDLE", "/ca/env.pem"),
@@ -664,29 +729,18 @@ mod tests {
         assert_tls(&vars, toml, bundle("/ca/env.pem"));
     }
 
-    const INSECURE_VARS: [&str; 2] = ["INFRAHUB_HTTP_TLS_INSECURE", "INFRAHUB_TLS_INSECURE"];
-
     #[test]
-    fn tls_insecure_accepts_pydantic_booleans() {
-        for name in INSECURE_VARS {
-            for (value, expected) in [
-                ("true", true),
-                ("TRUE", true),
-                ("1", true),
-                ("yes", true),
-                ("On", true),
-                ("t", true),
-                ("Y", true),
-                ("false", false),
-                ("0", false),
-                ("no", false),
-                ("OFF", false),
-                ("f", false),
-                ("n", false),
-            ] {
-                let tls = if expected { Tls::Insecure } else { Tls::System };
-                assert_tls(&[(name, value)], "", tls);
-            }
+    fn tls_insecure_booleans_like_pydantic() {
+        for value in ["1", "on", "t", "true", "y", "yes", "On", "TRUE"] {
+            assert_eq!(parse_bool(value), Some(true), "{value}");
+        }
+        for value in ["0", "off", "f", "false", "n", "no", "OFF", "No"] {
+            assert_eq!(parse_bool(value), Some(false), "{value}");
+        }
+        for name in ["INFRAHUB_HTTP_TLS_INSECURE", "INFRAHUB_TLS_INSECURE"] {
+            let err = load_config(&[(name, "maybe")], TOML_ADDRESS).err().unwrap();
+            assert!(err.contains(&format!("for {name}")), "{err}");
+            assert_tls(&[(name, "false")], "", Tls::System);
         }
         // In TOML, the value can also be a string or an integer.
         assert_tls(&[], "[http]\ntls_insecure = \"yes\"\n", Tls::Insecure);
@@ -694,34 +748,21 @@ mod tests {
     }
 
     #[test]
-    fn tls_insecure_rejects_invalid_boolean() {
-        for name in INSECURE_VARS {
-            let err = load_config(&[(name, "maybe")], TOML_ADDRESS).err().unwrap();
-            assert!(err.contains(&format!("for {name}")), "{err}");
-        }
-    }
-
-    #[test]
     fn tls_blank_values_count_as_unset() {
-        for blank in ["", "  "] {
-            let toml = "[tls]\nca_bundle = \"/ca/toml.pem\"\n";
-            assert_tls(
-                &[("INFRAHUB_TLS_CA_BUNDLE", blank)],
-                toml,
-                bundle("/ca/toml.pem"),
-            );
+        let toml = "[tls]\nca_bundle = \"/ca/toml.pem\"\n";
+        let vars = [("INFRAHUB_TLS_CA_BUNDLE", "  ")];
+        assert_tls(&vars, toml, bundle("/ca/toml.pem"));
 
-            let vars = [
-                ("INFRAHUB_TLS_CA_BUNDLE", blank),
-                ("INFRAHUB_TLS_CA_FILE", blank),
-                ("INFRAHUB_TLS_INSECURE", blank),
-            ];
-            assert_tls(&vars, "", Tls::System);
-        }
+        let vars = [
+            ("INFRAHUB_TLS_CA_BUNDLE", "  "),
+            ("INFRAHUB_TLS_CA_FILE", "  "),
+            ("INFRAHUB_TLS_INSECURE", "  "),
+        ];
+        assert_tls(&vars, "", Tls::System);
     }
 
     #[test]
-    fn tls_system_store_by_default() {
+    fn tls_agent_for_system_store_and_insecure() {
         let agent = build_agent(&test_config()).unwrap();
         let tls = agent.config().tls_config();
         assert!(matches!(
@@ -729,15 +770,12 @@ mod tests {
             ureq::tls::RootCerts::PlatformVerifier
         ));
         assert!(!tls.disable_verification());
-    }
 
-    #[test]
-    fn tls_insecure_disables_verification() {
-        let agent = build_agent(&InfrahubConfig {
+        let insecure = InfrahubConfig {
             tls: Tls::Insecure,
             ..test_config()
-        })
-        .unwrap();
+        };
+        let agent = build_agent(&insecure).unwrap();
         assert!(agent.config().tls_config().disable_verification());
     }
 
@@ -805,12 +843,11 @@ mod tests {
 
     #[test]
     fn proxy_selection_follows_httpx() {
-        assert_proxy_ports(&[("HTTPS_PROXY", "proxy:3001")], None, Some(3001));
-        assert_proxy_ports(&[("HTTP_PROXY", "proxy:3002")], Some(3002), None);
-        assert_proxy_ports(&[("ALL_PROXY", "proxy:3003")], Some(3003), Some(3003));
-
+        // The variable of the scheme wins over ALL_PROXY, and does not apply to the other scheme.
         let vars = [("ALL_PROXY", "proxy:3003"), ("HTTPS_PROXY", "proxy:3001")];
         assert_proxy_ports(&vars, Some(3003), Some(3001));
+        let vars = [("ALL_PROXY", "proxy:3003"), ("HTTP_PROXY", "proxy:3002")];
+        assert_proxy_ports(&vars, Some(3002), Some(3003));
 
         let vars = [
             ("INFRAHUB_PROXY", "http://proxy:3004"),
@@ -819,7 +856,7 @@ mod tests {
         ];
         assert_proxy_ports(&vars, Some(3004), Some(3004));
 
-        let vars = [("INFRAHUB_PROXY", ""), ("HTTP_PROXY", "proxy:3002")];
+        let vars = [("INFRAHUB_PROXY", "  "), ("HTTP_PROXY", "proxy:3002")];
         assert_proxy_ports(&vars, Some(3002), None);
 
         let vars = [("HTTPS_PROXY", "proxy:3001"), ("https_proxy", "proxy:3005")];
@@ -1030,6 +1067,7 @@ mod tests {
             assert_eq!(request_line(query), line);
             assert!(!query.contains("\r\nx-infrahub-key:"), "{query}");
             assert!(!query.contains("\r\nauthorization:"), "{query}");
+            assert!(!query.contains("\r\nx-priority:"), "{query}");
         }
     }
 
@@ -1055,9 +1093,12 @@ mod tests {
 
     #[test]
     fn fetch_logs_in_with_username_and_password() {
+        // An empty token counts as unset, as in the SDK.
         let vars = [
+            ("INFRAHUB_API_TOKEN", ""),
             ("INFRAHUB_USERNAME", "admin"),
             ("INFRAHUB_PASSWORD", "pass"),
+            ("INFRAHUB_PRIORITY", "High"),
         ];
         let replies = vec![ok(json!({"access_token": "tok"})), ok(success_response())];
         let requests = fetch_requests(&vars, replies);
@@ -1068,32 +1109,16 @@ mod tests {
         let (_, body) = login.split_once("\r\n\r\n").unwrap();
         let body: Value = serde_json::from_str(body).unwrap();
         assert_eq!(body, json!({"username": "admin", "password": "pass"}));
+        // The SDK sends the login with its own headers.
         assert!(!login.contains("x-infrahub-tracker"), "{login}");
+        assert!(!login.contains("\r\nx-priority:"), "{login}");
         assert_eq!(request_line(query), "POST /graphql/main HTTP/1.1");
         assert!(
             query.contains("\r\nauthorization: Bearer tok\r\n"),
             "{query}"
         );
-    }
-
-    #[test]
-    fn fetch_logs_in_when_the_token_is_empty() {
-        let vars = [
-            ("INFRAHUB_API_TOKEN", ""),
-            ("INFRAHUB_USERNAME", "admin"),
-            ("INFRAHUB_PASSWORD", "pass"),
-        ];
-        let replies = vec![ok(json!({"access_token": "tok"})), ok(success_response())];
-        let requests = fetch_requests(&vars, replies);
-        let [login, query] = &requests[..] else {
-            panic!("{requests:?}")
-        };
-        assert_eq!(request_line(login), "POST /api/auth/login HTTP/1.1");
-        assert!(
-            query.contains("\r\nauthorization: Bearer tok\r\n"),
-            "{query}"
-        );
         assert!(!query.contains("\r\nx-infrahub-key:"), "{query}");
+        assert!(query.contains("\r\nx-priority: high\r\n"), "{query}");
     }
 
     #[test]

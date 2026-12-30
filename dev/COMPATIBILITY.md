@@ -27,6 +27,8 @@ Env vars must match the Python SDK's names (`INFRAHUB_*` prefix, snake_case fiel
 
 The helper removes the spaces around the address. The SDK accepts a space after the address, but refuses a space before it.
 
+`INFRAHUB_PRIORITY` sets the `X-Priority` header of the query, as in the SDK. The value is `high`, `medium` or `low`, in any case, and the helper sends it in lowercase. The login does not send the header. Known difference: a blank value counts as unset. The SDK rejects a blank value, so the Python helper fails.
+
 Empty values:
 
 - A blank `INFRAHUB_INTERNAL_ADDRESS` counts as unset, so the helper uses `[main].internal_address`.
@@ -96,6 +98,8 @@ Rules that match Python:
 - An empty value counts as unset.
 - `NO_PROXY` (or `no_proxy`) applies to the proxies from rules 2 and 3. The helper trims the spaces around each entry.
 
+The helper does not read `INFRAHUB_PROXY_MOUNTS_HTTP` and `INFRAHUB_PROXY_MOUNTS_HTTPS`. In the SDK, they set one proxy for each scheme when `INFRAHUB_PROXY` is unset, and if only one is set, the other scheme connects directly. The helper sends all its requests to the one Infrahub address, so use `INFRAHUB_PROXY` instead, and remove the two `INFRAHUB_PROXY_MOUNTS_*` variables. If both kinds are set, the SDK refuses its config with `'proxy' and 'proxy_mounts' are mutually exclusive`, also in the Infrahub worker.
+
 Known difference: `ureq` matches `NO_PROXY` entries in its own way. `example.com` matches only `example.com`. In httpx, it also matches `sub.example.com`. To match the subdomains in both, use `.example.com`.
 
 ## Proxy with an `http://` address
@@ -108,9 +112,34 @@ Some proxies refuse `CONNECT` to ports other than 443, for example Squid with it
 - If Infrahub is reachable without the proxy, do not set `INFRAHUB_PROXY`, and add the Infrahub host to `NO_PROXY`.
 - Use an `https://` address.
 
+## Relative config path
+
+Without `INFRAHUB_CONFIG` or `--config-file`, the helper reads `infrahub.toml` from the current folder, as the Python helper does. For a fetch or a push, git starts the helper inside the clone of the repository. For the first clone, git starts it in the folder of the worker (`Repo.clone_from` in `backend/infrahub/git/base.py`). When Infrahub lists the branches of a remote without a clone, git starts it in the temporary folder, for example `/tmp` (`list_remote_refs` in `backend/infrahub/git/remote_refs.py`).
+
+So a person who can push an `infrahub.toml` to a synced branch, or write one in the temporary folder, can set `[main].internal_address`, `[http].tls_insecure`, `[http].tls_ca_bundle` and `[tls].ca_bundle` when their env vars are unset or blank. The first TLS rule that applies wins, so a file value of an earlier rule also wins over the env var of a later rule. For example, `[http].tls_insecure = true` in the file wins over `INFRAHUB_TLS_CA_BUNDLE` in the env.
+
+- With `internal_address`, the helper sends the API token, or the username and the password, to the server of that person. That person does not have to intercept the traffic.
+- With the TLS settings, an `https://` address and a way to intercept the traffic, that person can get the API token.
+
+In the Python helper, the file wins over env, so the file can change these settings also when their env vars are set.
+
+Set `INFRAHUB_CONFIG` in the environment of the Infrahub worker to the absolute path of the file that the worker reads. The git processes and the helper inherit it. Infrahub also reads this variable for its own settings (`ConfiguredSettings.initialize` in `backend/infrahub/config.py`), so do not set it to a different file. With a different file, the worker reads that file and not its own. If that file does not exist, Infrahub uses the env vars and its defaults, and shows no error. If the worker has no config file, the path can be a file that does not exist: the helper then uses the env vars and the defaults.
+
 ## Default branch
 
 The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `main`). It encodes the branch name like the SDK, which uses Python's `quote(branch, safe="")`. An empty value sends the query to `/graphql`, as the SDK does. The helper does not support `INFRAHUB_DEFAULT_BRANCH_FROM_GIT`.
+
+## Timeout
+
+`INFRAHUB_TIMEOUT` has the default of the SDK, 60 seconds. The SDK applies it to each phase of a request (read, write and the wait for a free connection), and connects with `INFRAHUB_CONNECT_TIMEOUT` (default 10 seconds, at most `INFRAHUB_TIMEOUT`). The helper applies `INFRAHUB_TIMEOUT` to the whole request, from the connect to the end of the response. It also stops the connect after `INFRAHUB_CONNECT_TIMEOUT`, with the default and the maximum of the SDK.
+
+Both values are a whole number of seconds, 1 or more. As in the SDK, `3.0`, `1_000` and spaces around the number are valid. With a value such as `30s` or `2.5`, the helper stops before it sends a request, as the SDK does.
+
+Known differences:
+
+- A blank value counts as unset. The SDK refuses it.
+- The helper refuses `0` and negative values. The SDK accepts them for `INFRAHUB_TIMEOUT`, but then its requests fail.
+- With an `https://` address, the helper applies the connect limit to three steps together: TCP, the answer of an HTTP proxy to `CONNECT`, and the TLS handshake. With an `http://` address and a proxy, each step and each part of the proxy answer has the full limit. The limit also covers the DNS lookup of the proxy host. The SDK applies the full limit to TCP and again to TLS, and waits for the answer of the proxy up to `INFRAHUB_TIMEOUT`. If the host name has several addresses, the helper shares the limit between them, and the SDK applies the full limit to each address. So a slow proxy, a slow TLS handshake or an address that does not answer can work in the SDK and fail in the helper with `timeout: connect`. To fix this, set a longer `INFRAHUB_CONNECT_TIMEOUT`.
 
 ## Errors from the config file and from GraphQL
 
@@ -121,5 +150,6 @@ The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `mai
   - Known difference: the helper does not read the SDK settings `INFRAHUB_RATE_LIMIT_RETRY_ENABLED`, `INFRAHUB_RATE_LIMIT_MAX_RETRIES`, `INFRAHUB_RATE_LIMIT_BACKOFF_BASE` and `INFRAHUB_RATE_LIMIT_BACKOFF_MAX`.
   - Known difference: if the address holds `user:password@`, the helper removes it from the line on stderr. The SDK prints it.
 - **Other HTTP status of 400 or higher.** The helper does not read the body of the response, and shows `http status: <code>`. For 401 and 403, the SDK raises `AuthenticationError` with the server messages.
+  - Known difference: the helper does not read `INFRAHUB_RETRY_ON_FAILURE`, which is off by default in the SDK. If it is on, the SDK sends the request again after a connection error, a timeout or HTTP 500, 502, 503 or 504, for 300 seconds by default (`max_retry_duration`). The helper stops at the first of these errors.
 
 The Python helper does not catch these exceptions, so it prints a traceback to stderr. The helper prints one line instead, on the same channel as its other errors: stdout for `infrahub-git-credential` and stderr for `infrahub-git-askpass` (see "Stdout vs stderr"). The exit code is 1 in both cases.
