@@ -57,6 +57,7 @@ pub struct InfrahubConfig {
     username: Option<String>,
     password: Option<String>,
     timeout: u64,
+    connect_timeout: u64,
     default_branch: String,
     /// The `X-Priority` header of the query: `high`, `medium` or `low`.
     priority: Option<String>,
@@ -165,6 +166,7 @@ impl InfrahubConfig {
             username,
             password,
             timeout: seconds_setting("INFRAHUB_TIMEOUT", 60)?,
+            connect_timeout: seconds_setting("INFRAHUB_CONNECT_TIMEOUT", 10)?,
             default_branch: env::var("INFRAHUB_DEFAULT_BRANCH")
                 .unwrap_or_else(|_| "main".to_string()),
             priority,
@@ -283,8 +285,10 @@ fn build_agent(config: &InfrahubConfig) -> Result<ureq::Agent, String> {
     Ok(ureq::config::Config::builder()
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(config.timeout)))
-        // The SDK stops the connect after 10 seconds, so a host that does not answer fails early.
-        .timeout_connect(Some(Duration::from_secs(config.timeout.min(10))))
+        // A shorter limit for the connect, as in the SDK: a host that does not answer fails early.
+        .timeout_connect(Some(Duration::from_secs(
+            config.connect_timeout.min(config.timeout),
+        )))
         .tls_config(tls.build())
         .proxy(build_proxy(config)?)
         .build()
@@ -474,6 +478,7 @@ mod tests {
         "INFRAHUB_PASSWORD",
         "INFRAHUB_PROXY",
         "INFRAHUB_TIMEOUT",
+        "INFRAHUB_CONNECT_TIMEOUT",
         "INFRAHUB_DEFAULT_BRANCH",
         "INFRAHUB_PRIORITY",
         "INFRAHUB_HTTP_TLS_INSECURE",
@@ -528,6 +533,7 @@ mod tests {
             username: None,
             password: None,
             timeout: 60,
+            connect_timeout: 10,
             default_branch: "main".to_string(),
             priority: None,
             tls: Tls::System,
@@ -563,22 +569,34 @@ mod tests {
 
     #[test]
     fn config_timeouts_like_the_sdk() {
-        for (timeout, global, connect) in [
-            ("", 60, 10),
-            ("5", 5, 5),
-            (" 3.0 ", 3, 3),
-            ("1_000", 1000, 10),
-            ("99999999999999999999", u32::MAX, 10),
+        let [timeout, connect] = ["INFRAHUB_TIMEOUT", "INFRAHUB_CONNECT_TIMEOUT"];
+        // The limit of the connect is never longer than the timeout.
+        for (vars, expected) in [
+            ([(timeout, ""), (connect, "")], [60, 10]),
+            ([(timeout, "5"), (connect, "")], [5, 5]),
+            ([(timeout, ""), (connect, "30")], [60, 30]),
+            ([(timeout, " 3.0 "), (connect, "1_000")], [3, 3]),
+            (
+                [(timeout, "99999999999999999999"), (connect, "1")],
+                [u32::MAX, 1],
+            ),
         ] {
-            let config = load_config(&[("INFRAHUB_TIMEOUT", timeout)], TOML_ADDRESS).unwrap();
+            let config = load_config(&vars, TOML_ADDRESS).unwrap();
             let timeouts = build_agent(&config).unwrap().config().timeouts();
-            let expected = [global, connect].map(|s| Some(Duration::from_secs(s.into())));
-            assert_eq!([timeouts.global, timeouts.connect], expected, "{timeout:?}");
+            let expected = expected.map(|s| Some(Duration::from_secs(s.into())));
+            assert_eq!([timeouts.global, timeouts.connect], expected, "{vars:?}");
         }
-        for value in ["soon", "2.5", "0", "-5", "inf"] {
-            let err = load_config(&[("INFRAHUB_TIMEOUT", value)], TOML_ADDRESS).err();
+        for (name, value) in [
+            (timeout, "soon"),
+            (timeout, "2.5"),
+            (timeout, "0"),
+            (timeout, "-5"),
+            (timeout, "inf"),
+            (connect, "soon"),
+        ] {
+            let err = load_config(&[(name, value)], TOML_ADDRESS).err();
             let expected = format!(
-                "Invalid value '{value}' for INFRAHUB_TIMEOUT: expected a whole number of seconds, 1 or more."
+                "Invalid value '{value}' for {name}: expected a whole number of seconds, 1 or more."
             );
             assert_eq!(err, Some(expected));
         }

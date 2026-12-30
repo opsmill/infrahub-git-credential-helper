@@ -30,6 +30,7 @@ Configuration is resolved in the following order:
 | Username | `INFRAHUB_USERNAME` | - | None |
 | Password | `INFRAHUB_PASSWORD` | - | None |
 | Timeout (seconds) | `INFRAHUB_TIMEOUT` | - | `60` |
+| Connect timeout (seconds) | `INFRAHUB_CONNECT_TIMEOUT` | - | `10` |
 | Proxy | `INFRAHUB_PROXY` | - | None |
 | Default branch | `INFRAHUB_DEFAULT_BRANCH` | - | `main` |
 | Request priority (`high`, `medium` or `low`) | `INFRAHUB_PRIORITY` | - | None |
