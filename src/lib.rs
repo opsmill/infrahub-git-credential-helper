@@ -639,19 +639,21 @@ mod tests {
 
     #[test]
     fn config_file_errors() {
-        // The folder exists, so Infrahub also fails to read it.
+        // The folder and the file exist, so Infrahub also fails to read them.
         let dir = temp_dir("unreadable");
-        let path = dir.to_str().unwrap();
+        let file = dir.join("not-utf8.toml");
+        fs::write(&file, b"\xff\xfe").unwrap();
         set_env(&[]);
-        let err = InfrahubConfig::load(path).err().unwrap();
-        assert!(
-            err.starts_with(&format!("Failed to read config file {path}: ")),
-            "{err}"
-        );
+        for path in [&dir, &file] {
+            let path = path.to_str().unwrap();
+            let err = InfrahubConfig::load(path).err().unwrap();
+            assert!(
+                err.starts_with(&format!("Failed to read config file {path}: ")),
+                "{err}"
+            );
+        }
 
         // `Path.exists()` is false for a path through a file, so Infrahub uses the defaults.
-        let file = dir.join("file");
-        fs::write(&file, "").unwrap();
         set_env(&[("INFRAHUB_INTERNAL_ADDRESS", "http://env:8000")]);
         let through_file = file.join("infrahub.toml");
         let config = InfrahubConfig::load(through_file.to_str().unwrap()).unwrap();
