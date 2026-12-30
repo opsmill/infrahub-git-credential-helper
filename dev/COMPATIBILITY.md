@@ -133,8 +133,12 @@ The helper sends the query to `/graphql/<INFRAHUB_DEFAULT_BRANCH>` (default `mai
 
 `INFRAHUB_TIMEOUT` has the default of the SDK, 60 seconds. The SDK applies it to each phase of a request (read, write and the wait for a free connection), and connects with `INFRAHUB_CONNECT_TIMEOUT` (default 10 seconds, at most `INFRAHUB_TIMEOUT`). The helper applies `INFRAHUB_TIMEOUT` to the whole request, from the connect to the end of the response. It also stops the connect after 10 seconds, or after `INFRAHUB_TIMEOUT` if it is shorter. For a direct connection, this is what the SDK does with its default. The connect includes TCP, the proxy and the TLS handshake.
 
+The value is a whole number of seconds, 1 or more. As in the SDK, `3.0`, `1_000` and spaces around the number are valid. With a value such as `30s` or `2.5`, the helper stops before it sends a request, as the SDK does.
+
 Known differences:
 
+- A blank value counts as unset. The SDK refuses it.
+- The helper refuses `0` and negative values. The SDK accepts them for `INFRAHUB_TIMEOUT`, but then its requests fail.
 - The helper does not read `INFRAHUB_CONNECT_TIMEOUT`.
 - Behind an HTTP proxy, the connect limit of the helper also covers the wait for the answer of the proxy to `CONNECT`. The SDK waits for that answer up to `INFRAHUB_TIMEOUT`. So if the proxy answers after more than 10 seconds, the SDK works and the helper fails.
 

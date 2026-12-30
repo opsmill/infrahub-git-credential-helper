@@ -164,10 +164,7 @@ impl InfrahubConfig {
             api_token,
             username,
             password,
-            timeout: env::var("INFRAHUB_TIMEOUT")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(60),
+            timeout: seconds_setting("INFRAHUB_TIMEOUT", 60)?,
             default_branch: env::var("INFRAHUB_DEFAULT_BRANCH")
                 .unwrap_or_else(|_| "main".to_string()),
             priority,
@@ -204,6 +201,21 @@ fn bool_setting(value: Option<String>, name: &str) -> Result<Option<bool>, Strin
             ))
         })
         .transpose()
+}
+
+/// Read a timeout in seconds. Pydantic also accepts `3.0`, `1_000` and spaces around the number.
+fn seconds_setting(name: &str, default: u64) -> Result<u64, String> {
+    let Some(value) = setting(name, None) else {
+        return Ok(default);
+    };
+    let number = value.trim().replace('_', "").parse::<f64>().ok();
+    number
+        .filter(|n| *n >= 1.0 && n.fract() == 0.0)
+        // The cast to `u32` caps the value: a very large timeout makes `Instant` overflow.
+        .map(|n| u64::from(n as u32))
+        .ok_or(format!(
+            "Invalid value '{value}' for {name}: expected a whole number of seconds, 1 or more."
+        ))
 }
 
 /// Read a proxy variable like Python's `getproxies`: the lowercase name wins, and an empty
@@ -550,22 +562,30 @@ mod tests {
     }
 
     #[test]
-    fn config_values_from_env() {
-        let config = load_config(&[("INFRAHUB_TIMEOUT", "5")], TOML_ADDRESS).unwrap();
-        let agent = build_agent(&config).unwrap();
-        let five = Some(Duration::from_secs(5));
-        assert_eq!(agent.config().timeouts().global, five);
-        assert_eq!(agent.config().timeouts().connect, five);
-
-        // A missing or invalid timeout gives the default.
-        for vars in [&[][..], &[("INFRAHUB_TIMEOUT", "soon")]] {
-            let config = load_config(vars, TOML_ADDRESS).unwrap();
-            assert_eq!(config.timeout, 60);
-            let agent = build_agent(&config).unwrap();
-            let ten = Some(Duration::from_secs(10));
-            assert_eq!(agent.config().timeouts().connect, ten);
+    fn config_timeouts_like_the_sdk() {
+        for (timeout, global, connect) in [
+            ("", 60, 10),
+            ("5", 5, 5),
+            (" 3.0 ", 3, 3),
+            ("1_000", 1000, 10),
+            ("99999999999999999999", u32::MAX, 10),
+        ] {
+            let config = load_config(&[("INFRAHUB_TIMEOUT", timeout)], TOML_ADDRESS).unwrap();
+            let timeouts = build_agent(&config).unwrap().config().timeouts();
+            let expected = [global, connect].map(|s| Some(Duration::from_secs(s.into())));
+            assert_eq!([timeouts.global, timeouts.connect], expected, "{timeout:?}");
         }
+        for value in ["soon", "2.5", "0", "-5", "inf"] {
+            let err = load_config(&[("INFRAHUB_TIMEOUT", value)], TOML_ADDRESS).err();
+            let expected = format!(
+                "Invalid value '{value}' for INFRAHUB_TIMEOUT: expected a whole number of seconds, 1 or more."
+            );
+            assert_eq!(err, Some(expected));
+        }
+    }
 
+    #[test]
+    fn config_values_from_env() {
         // A blank value counts as unset, but a password can be made of spaces.
         let vars = [("INFRAHUB_USERNAME", ""), ("INFRAHUB_PASSWORD", "")];
         let config = load_config(&vars, TOML_ADDRESS).unwrap();
